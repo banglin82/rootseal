@@ -5,13 +5,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o rootseal-init ./cmd/init
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o rootseal ./cmd/rootseal
 
 FROM alpine:3.23
 RUN apk --no-cache add ca-certificates cryptsetup
 WORKDIR /root/
 
-COPY --from=builder /app/rootseal-init /usr/local/bin/rootseal-init
-RUN chmod +x /usr/local/bin/rootseal-init
+COPY --from=builder /app/rootseal /usr/local/bin/rootseal
+RUN chmod +x /usr/local/bin/rootseal
 
-ENTRYPOINT ["rootseal-init"]
+ENTRYPOINT ["rootseal"]

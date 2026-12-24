@@ -34,27 +34,27 @@ deployments should set the env vars directly and not ship that file.
 | `TPM_REQUIRED_PCRS` | — | Comma-separated PCR indices required in quotes (e.g. `0,2,4,7`). |
 | `TPM_ENFORCE_PCR_VALUES` | `false` | Pin/enforce PCR values per volume (forced on in production). |
 | `EK_CERT_CA_FILE` | — | TPM manufacturer CA bundle used to verify EK certificates. |
-| `EK_VERIFY_STRICT` | `false` | Reject enrollments lacking a verifiable EK certificate. |
+| `EK_VERIFY_STRICT` | `true` in production, else `false` | Reject enrollments lacking a verifiable EK certificate. |
 
 ## State store (PostgreSQL)
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | `postgres://…sslmode=verify-full` | Postgres DSN. The default uses `sslmode=verify-full`; do not weaken in production. |
+| `DATABASE_URL` | `postgres://…sslmode=verify-full` | Postgres DSN. Production requires `sslmode=verify-ca` or `sslmode=verify-full`, for the server and for admin commands. |
 
 ## Vault / KMS
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `VAULT_ADDR` | `https://127.0.0.1:8200` | Vault address. |
-| `VAULT_ROLE_ID` / `VAULT_SECRET_ID` | — | AppRole auth (preferred). |
-| `VAULT_TOKEN` | — | Static token (dev only). |
+| `VAULT_ADDR` | `https://127.0.0.1:8200` | Vault address. Production requires `https://` for this and any KMS endpoint. |
+| `VAULT_ROLE_ID` / `VAULT_SECRET_ID` | — | AppRole auth (required in production). |
+| `VAULT_TOKEN` | — | Static token (dev only; rejected in production). |
 | `KMS_PROVIDER` | `vault` | One of `vault`, `aws-kms`, `azure-keyvault`, `fortanix-sdkms`. |
 | `KMS_VAULT_TRANSIT_PATH` | `transit` | Transit mount path. |
 | `KMS_VAULT_KEY_NAME` | `recovery-key` | Transit wrapping key name. |
 
 The server requires Vault auth: it exits if neither `VAULT_ROLE_ID` nor
-`VAULT_TOKEN` is set. See [Vault integration](../vault/) for the least-privilege
+`VAULT_TOKEN` is set, and production accepts only AppRole. See [Vault integration](../vault/) for the least-privilege
 policy.
 
 ## Reference dev config

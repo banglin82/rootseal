@@ -34,8 +34,12 @@ go mod vendor
 # Set up the rpmbuild tree and stage the source
 rpmdev-setuptree
 VERSION=0.1.0
-tar --transform "s,^,rootseal-${VERSION}/," --exclude='.git' --exclude='bin' \
-    -czf ~/rpmbuild/SOURCES/rootseal-${VERSION}.tar.gz .
+# Stage committed files plus vendor/ only, so local secrets are never packaged
+stage=$(mktemp -d)
+git archive --prefix=rootseal-${VERSION}/ HEAD | tar -x -C "$stage"
+cp -R vendor "$stage/rootseal-${VERSION}/"
+tar -czf ~/rpmbuild/SOURCES/rootseal-${VERSION}.tar.gz -C "$stage" rootseal-${VERSION}
+rm -rf "$stage"
 cp packaging/rootseal.spec ~/rpmbuild/SPECS/rootseal.spec
 
 # Build the default packages

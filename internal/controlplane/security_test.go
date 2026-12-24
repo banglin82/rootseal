@@ -197,46 +197,32 @@ func TestPCRPinningMismatch(t *testing.T) {
 // --- F13: secure-by-default config validation ---
 
 func TestConfigValidate_ProductionRequiresMTLS(t *testing.T) {
-	cfg := ServerConfig{Production: true, RequiredPCRs: "0,7", EnforcePCRValues: true, VaultRoleID: "r"}
+	cfg := productionConfig()
+	cfg.TLS = nil
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected production without mTLS to be rejected")
 	}
 }
 
 func TestConfigValidate_ProductionRequiresPCRPolicy(t *testing.T) {
-	cfg := ServerConfig{
-		Production:       true,
-		TLS:              &TLSConfig{ClientAuth: true, CAFile: "ca.crt"},
-		EnforcePCRValues: true,
-		VaultRoleID:      "r",
-	}
+	cfg := productionConfig()
+	cfg.RequiredPCRs = ""
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected production without PCR policy to be rejected")
 	}
 }
 
 func TestConfigValidate_ProductionForbidsUnattestedGetKey(t *testing.T) {
-	cfg := ServerConfig{
-		Production:            true,
-		TLS:                   &TLSConfig{ClientAuth: true, CAFile: "ca.crt"},
-		RequiredPCRs:          "0,7",
-		EnforcePCRValues:      true,
-		VaultRoleID:           "r",
-		AllowUnattestedGetKey: true,
-	}
+	cfg := productionConfig()
+	cfg.AllowUnattestedGetKey = true
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected production with unattested GetKey to be rejected")
 	}
 }
 
 func TestConfigValidate_ProductionHappyPath(t *testing.T) {
-	cfg := ServerConfig{
-		Production:       true,
-		TLS:              &TLSConfig{ClientAuth: true, CAFile: "ca.crt"},
-		RequiredPCRs:     "0,2,4,7",
-		EnforcePCRValues: true,
-		VaultRoleID:      "r",
-	}
+	cfg := productionConfig()
+	cfg.RequiredPCRs = "0,2,4,7"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected valid production config, got %v", err)
 	}
@@ -396,14 +382,8 @@ func TestAttest_DisabledInProduction(t *testing.T) {
 }
 
 func TestConfigValidate_ProductionRejectsSSLModeDisable(t *testing.T) {
-	cfg := ServerConfig{
-		Production:       true,
-		DatabaseURL:      "postgres://u:p@db/rootseal?sslmode=disable",
-		TLS:              &TLSConfig{ClientAuth: true, CAFile: "ca.crt"},
-		RequiredPCRs:     "0,7",
-		EnforcePCRValues: true,
-		VaultRoleID:      "r",
-	}
+	cfg := productionConfig()
+	cfg.DatabaseURL = "postgres://u:p@db/rootseal?sslmode=disable"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected production with sslmode=disable to be rejected")
 	}

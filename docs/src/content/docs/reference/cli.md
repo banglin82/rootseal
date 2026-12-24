@@ -22,11 +22,11 @@ optionally enroll the TPM, and escrow the wrapped recovery key.
 |---|---|---|
 | `-device` | — | Path to the LUKS device (required). |
 | `-server` | — | Control plane address (`host:port`). |
-| `-current-password` | — | Current LUKS password (`-` to prompt, or `ROOTSEAL_LUKS_PASSWORD`). |
+| `-current-password` | — | Only `-` (prompt) is accepted. Set `ROOTSEAL_LUKS_PASSWORD` for non-interactive use. |
 | `-tpm` | `false` | Enroll TPM for attestation-based unlock. |
 | `-seal-pcrs` | `0,2,4,7` | PCR indices to bind the sealed key to. |
 | `-ak-blob` | `/etc/rootseal/ak.blob` | Where to save the AK blob. |
-| `-enrollment-token` | — | Single-use enrollment token (required in production; prefer `ROOTSEAL_ENROLLMENT_TOKEN` to avoid argv exposure). |
+| `-enrollment-token` | — | Rejected, to keep the token out of argv. Set `ROOTSEAL_ENROLLMENT_TOKEN` (required in production). |
 | `-cert` / `-key` / `-ca` | `/etc/rootseal/certs/...` | Client mTLS cert / key / CA. |
 | `-kill-old` | `false` | Remove the old key slot after adding the new one. |
 | `-replace-in-place` | `false` | Use `luksChangeKey` instead of add+remove. |

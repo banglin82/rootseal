@@ -135,6 +135,8 @@ func main() {
 		log.Println("WARNING: TLS_CERT_FILE / TLS_KEY_FILE not set — running WITHOUT TLS (insecure)")
 	}
 
+	production := os.Getenv("ROOTSEAL_PRODUCTION") != "false"
+
 	cfg := controlplane.ServerConfig{
 		DatabaseURL:      dbConnStr,
 		VaultAddr:        vaultAddr,
@@ -144,7 +146,7 @@ func main() {
 		RequiredPCRs:     requiredPCRs,
 		EnforcePCRValues: enforcePCRValues,
 		EKCertCAFile:     os.Getenv("EK_CERT_CA_FILE"),
-		EKVerifyStrict:   os.Getenv("EK_VERIFY_STRICT") == "true",
+		EKVerifyStrict:   ekVerifyStrictFromEnv(production),
 		KMSProvider:      kmsProvider,
 		KMSConfig:        kmsCfg,
 		TLS:              tlsCfg,
@@ -154,7 +156,7 @@ func main() {
 		// mTLS, attestation, a non-empty enforced PCR policy, and Vault auth;
 		// the server refuses to start otherwise. Set ROOTSEAL_PRODUCTION=false
 		// for an explicit, loudly-warned dev mode.
-		Production:             os.Getenv("ROOTSEAL_PRODUCTION") != "false",
+		Production:             production,
 		AllowInsecure:          os.Getenv("ROOTSEAL_ALLOW_INSECURE") == "true",
 		AllowUnattestedGetKey:  os.Getenv("ROOTSEAL_ALLOW_UNATTESTED_GETKEY") == "true",
 		RequireEnrollmentToken: os.Getenv("ROOTSEAL_REQUIRE_ENROLLMENT_TOKEN") != "false",
@@ -163,6 +165,12 @@ func main() {
 	if err := controlplane.NewServerWithConfig(cfg); err != nil {
 		log.Fatalf("failed to start server: %v", err)
 	}
+}
+
+// ekVerifyStrictFromEnv defaults EK_VERIFY_STRICT to on in production.
+func ekVerifyStrictFromEnv(production bool) bool {
+	value := os.Getenv("EK_VERIFY_STRICT")
+	return value == "true" || (production && value == "")
 }
 
 func getEnvOrDefault(key, defaultValue string) string {

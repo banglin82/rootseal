@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/asn1"
 	"errors"
 	"testing"
 
@@ -190,5 +191,66 @@ func TestSimulator_SealUnseal_WithAndWithoutPCRPolicy(t *testing.T) {
 	extendPCR(t, tpm, 16, "tampered")
 	if _, err := a.Unseal(blob, pcrs); !errors.Is(err, tpm2.TPMRCPolicyFail) {
 		t.Fatalf("Unseal after PCR change: got %v, want TPM_RC_POLICY_FAIL", err)
+	}
+}
+
+func TestSimulator_GetEnrollment_ReadsEKCertificate(t *testing.T) {
+	_, tpm := newSimulator(t)
+	a := &Attestor{tpm: tpm}
+	if err := a.CreateAK(); err != nil {
+		t.Fatalf("CreateAK: %v", err)
+	}
+
+	enrollment, err := a.GetEnrollment()
+	if err != nil {
+		t.Fatalf("GetEnrollment: %v", err)
+	}
+	if enrollment.GetEkCert() != nil {
+		t.Fatalf("unprovisioned TPM returned an EK certificate")
+	}
+
+	// A DER value spanning several NV reads, in a zero-padded index.
+	cert, err := asn1.Marshal(bytes.Repeat([]byte{0x5a}, 1500))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	contents := append(bytes.Clone(cert), make([]byte, 100)...)
+
+	const index = tpm2.TPMHandle(0x01C00002)
+	public := tpm2.TPMSNVPublic{
+		NVIndex:    index,
+		NameAlg:    tpm2.TPMAlgSHA256,
+		Attributes: tpm2.TPMANV{AuthRead: true, AuthWrite: true, NT: tpm2.TPMNTOrdinary, NoDA: true},
+		DataSize:   uint16(len(contents)),
+	}
+	define := tpm2.NVDefineSpace{
+		AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
+		PublicInfo: tpm2.New2B(public),
+	}
+	if _, err := define.Execute(tpm); err != nil {
+		t.Fatalf("NVDefineSpace: %v", err)
+	}
+	for offset := 0; offset < len(contents); offset += 512 {
+		read, err := tpm2.NVReadPublic{NVIndex: index}.Execute(tpm)
+		if err != nil {
+			t.Fatalf("NVReadPublic: %v", err)
+		}
+		write := tpm2.NVWrite{
+			AuthHandle: tpm2.AuthHandle{Handle: index, Name: read.NVName, Auth: tpm2.PasswordAuth(nil)},
+			NVIndex:    tpm2.NamedHandle{Handle: index, Name: read.NVName},
+			Data:       tpm2.TPM2BMaxNVBuffer{Buffer: contents[offset:min(offset+512, len(contents))]},
+			Offset:     uint16(offset),
+		}
+		if _, err := write.Execute(tpm); err != nil {
+			t.Fatalf("NVWrite: %v", err)
+		}
+	}
+
+	enrollment, err = a.GetEnrollment()
+	if err != nil {
+		t.Fatalf("GetEnrollment: %v", err)
+	}
+	if !bytes.Equal(enrollment.GetEkCert(), cert) {
+		t.Fatalf("EK certificate: got %d bytes, want %d", len(enrollment.GetEkCert()), len(cert))
 	}
 }

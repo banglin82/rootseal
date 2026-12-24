@@ -15,9 +15,11 @@ if getargbool 0 rd.rootseal || getarg rootseal.server >/dev/null; then
     [ -z "$CRYPTOR_TIMEOUT" ] && CRYPTOR_TIMEOUT="300"
     
     # Export for use in unlock script
-    echo "CRYPTOR_SERVER=$CRYPTOR_SERVER" >> /tmp/rootseal.env
-    echo "CRYPTOR_DEVICE=$CRYPTOR_DEVICE" >> /tmp/rootseal.env
-    echo "CRYPTOR_TIMEOUT=$CRYPTOR_TIMEOUT" >> /tmp/rootseal.env
+    {
+        printf 'CRYPTOR_SERVER=%s\n' "$CRYPTOR_SERVER"
+        printf 'CRYPTOR_DEVICE=%s\n' "$CRYPTOR_DEVICE"
+        printf 'CRYPTOR_TIMEOUT=%s\n' "$CRYPTOR_TIMEOUT"
+    } >> /run/rootseal.env
     
     info "Cryptor network unlock enabled for server: $CRYPTOR_SERVER"
 fi

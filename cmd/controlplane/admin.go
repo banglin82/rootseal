@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -15,11 +16,24 @@ import (
 
 // dbURLFromEnv returns the configured database URL or a clear error.
 func dbURLFromEnv() string {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		log.Fatal("DATABASE_URL is required for admin commands")
+	dsn, err := adminDSN()
+	if err != nil {
+		log.Fatalf("%v", err)
 	}
 	return dsn
+}
+
+func adminDSN() (string, error) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return "", errors.New("DATABASE_URL is required for admin commands")
+	}
+	if os.Getenv("ROOTSEAL_PRODUCTION") != "false" {
+		if err := controlplane.ValidateDatabaseDSN(dsn); err != nil {
+			return "", fmt.Errorf("insecure DATABASE_URL: %w", err)
+		}
+	}
+	return dsn, nil
 }
 
 // runMintEnrollmentToken generates a single-use, high-entropy enrollment token,

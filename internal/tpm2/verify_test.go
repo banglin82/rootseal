@@ -5,7 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 
@@ -377,5 +382,81 @@ func TestUnmarshalAKBlob_RejectsOversizedLength(t *testing.T) {
 
 	if _, err := UnmarshalAKBlob([]byte{0xff, 0xff, 0xff, 0xff, 0x01}); err == nil {
 		t.Fatal("UnmarshalAKBlob: expected error for oversized length, got nil")
+	}
+}
+
+// newTestCert issues a certificate from tmpl, self-signed when parent is nil.
+func newTestCert(t *testing.T, tmpl, parent *x509.Certificate, key, parentKey *rsa.PrivateKey) ([]byte, *x509.Certificate) {
+	t.Helper()
+	tmpl.NotBefore = time.Now().Add(-time.Hour)
+	tmpl.NotAfter = time.Now().Add(time.Hour)
+	if parent == nil {
+		parent, parentKey = tmpl, key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	return der, cert
+}
+
+func newTestCA(t *testing.T, key *rsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	_, ca := newTestCert(t, &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "TPM manufacturer CA"},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}, nil, key, nil)
+	return ca
+}
+
+func TestVerifyEKCertificate_TCGProfile(t *testing.T) {
+	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	ekKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	ca := newTestCA(t, caKey)
+
+	// An EK certificate has an empty subject, a critical directoryName SAN and
+	// only the TCG EK extended key usage.
+	rdn, err := asn1.Marshal(pkix.Name{CommonName: "tpm"}.ToRDNSequence())
+	if err != nil {
+		t.Fatalf("marshal name: %v", err)
+	}
+	san, err := asn1.Marshal([]asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: rdn}})
+	if err != nil {
+		t.Fatalf("marshal SAN: %v", err)
+	}
+	der, _ := newTestCert(t, &x509.Certificate{
+		SerialNumber:       big.NewInt(2),
+		UnknownExtKeyUsage: []asn1.ObjectIdentifier{{2, 23, 133, 8, 1}},
+		KeyUsage:           x509.KeyUsageKeyEncipherment,
+		ExtraExtensions:    []pkix.Extension{{Id: oidSubjectAltName, Critical: true, Value: san}},
+	}, ca, ekKey, caKey)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	if err := NewVerifier().VerifyEKCertificate(der, roots); err != nil {
+		t.Errorf("genuine EK certificate rejected: %v", err)
+	}
+
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	untrusted := x509.NewCertPool()
+	untrusted.AddCert(newTestCA(t, otherKey))
+	if err := NewVerifier().VerifyEKCertificate(der, untrusted); err == nil {
+		t.Error("EK certificate from an untrusted manufacturer accepted")
 	}
 }

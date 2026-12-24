@@ -27,11 +27,23 @@ import (
 	"rootseal/pkg/api"
 )
 
+// validateSecretFlags rejects secrets passed on the command line, where any
+// local user can read them.
+func validateSecretFlags(currentPassword, enrollmentToken string) error {
+	if currentPassword != "" && currentPassword != "-" {
+		return errors.New("--current-password does not accept a password: set ROOTSEAL_LUKS_PASSWORD, or pass '-' (or omit the flag) to be prompted")
+	}
+	if enrollmentToken != "" {
+		return errors.New("--enrollment-token is not accepted: set ROOTSEAL_ENROLLMENT_TOKEN")
+	}
+	return nil
+}
+
 // HandlePostImaging runs the post-imaging workflow
 func HandlePostImaging(args []string) error {
 	fs := flag.NewFlagSet("postimaging", flag.ExitOnError)
 	device := fs.String("device", "", "Path to the LUKS device (required)")
-	currentPassword := fs.String("current-password", "", "Current LUKS password (omit or '-' to prompt, or set ROOTSEAL_LUKS_PASSWORD env var)")
+	currentPassword := fs.String("current-password", "", "Only '-' (prompt) is accepted; never pass the password here. Omit to prompt, or set ROOTSEAL_LUKS_PASSWORD")
 	serverAddr := fs.String("server", "", "Control plane server address (host:port)")
 	killOld := fs.Bool("kill-old", false, "Remove the old key slot after adding the new one (default: keep old slot for safety)")
 	replaceInPlace := fs.Bool("replace-in-place", false, "Replace the old passphrase in-place (luksChangeKey) instead of add+remove")
@@ -43,10 +55,14 @@ func HandlePostImaging(args []string) error {
 	caFile := fs.String("ca", "/etc/rootseal/certs/ca.crt", "CA certificate for server verification")
 	insecureMode := fs.Bool("insecure", false, "Disable TLS (dev only)")
 	sealPCRs := fs.String("seal-pcrs", "0,2,4,7", "Comma-separated PCR indices to bind sealed key to (default: 0,2,4,7 = firmware, option ROMs, bootloader, Secure Boot state)")
-	enrollmentToken := fs.String("enrollment-token", "", "Single-use enrollment token (required by the server in production; set via ROOTSEAL_ENROLLMENT_TOKEN to avoid argv exposure)")
+	enrollmentToken := fs.String("enrollment-token", "", "Rejected to keep the token out of argv; set ROOTSEAL_ENROLLMENT_TOKEN (required by the server in production)")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("failed parsing flags: %w", err)
+	}
+
+	if err := validateSecretFlags(*currentPassword, *enrollmentToken); err != nil {
+		return err
 	}
 
 	if *device == "" || *serverAddr == "" {
@@ -65,12 +81,10 @@ func HandlePostImaging(args []string) error {
 	log.Printf("  - Hostname: %s, Username: %s, Serial: %s", sysInfo.Hostname, sysInfo.Username, sysInfo.Serial)
 
 	// 2. Obtain current passphrase
-	// Priority: --current-password flag > ROOTSEAL_LUKS_PASSWORD env > interactive prompt
+	// Priority: ROOTSEAL_LUKS_PASSWORD env > interactive prompt
 	log.Println("2. Obtaining and verifying current passphrase...")
 	var currentPass []byte
 	switch {
-	case *currentPassword != "" && *currentPassword != "-":
-		currentPass = []byte(*currentPassword)
 	case os.Getenv("ROOTSEAL_LUKS_PASSWORD") != "":
 		currentPass = []byte(os.Getenv("ROOTSEAL_LUKS_PASSWORD"))
 	default:
@@ -172,11 +186,7 @@ func HandlePostImaging(args []string) error {
 	// token never appears in argv/process listings.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	tokenVal := os.Getenv("ROOTSEAL_ENROLLMENT_TOKEN")
-	if tokenVal == "" {
-		tokenVal = *enrollmentToken
-	}
-	if tokenVal != "" {
+	if tokenVal := os.Getenv("ROOTSEAL_ENROLLMENT_TOKEN"); tokenVal != "" {
 		ctx = metadata.AppendToOutgoingContext(ctx, "x-rootseal-enrollment-token", tokenVal)
 	}
 	postImagingRes, err := c.PostImaging(ctx, &api.PostImagingRequest{
@@ -203,7 +213,7 @@ func HandlePostImaging(args []string) error {
 	authKeyCopy := make([]byte, len(currentPass))
 	copy(authKeyCopy, currentPass)
 	defer SecureZero(authKeyCopy)
-	newKeyObj := encryption.NewKey(1, newKeyCopy)
+	newKeyObj := encryption.NewKey(encryption.AnyKeyslot, newKeyCopy)
 	authKey := encryption.NewKey(encryption.AnyKeyslot, authKeyCopy)
 
 	// Create fresh context for LUKS key operations
@@ -212,14 +222,14 @@ func HandlePostImaging(args []string) error {
 
 	if *replaceInPlace {
 		log.Println("5. Replacing old key (add new + remove old)...")
-		if err := agent.AddNewAndRemoveOld(luksKeyCtx, luksDev, *device, newKeyObj, authKey, nil); err != nil {
+		if err := agent.ReplaceKeyInPlace(luksKeyCtx, agent.Cryptsetup{LUKSKeys: luksDev}, *device, authKey, newKeyObj); err != nil {
 			return err
 		}
 		log.Println("  - Old key replaced.")
 	} else {
 		if *killOld {
 			log.Println("5-6. Installing new key and removing old (--kill-old)...")
-			if err := agent.AddNewAndRemoveOld(luksKeyCtx, luksDev, *device, newKeyObj, authKey, nil); err != nil {
+			if err := agent.AddNewAndRemoveOld(luksKeyCtx, agent.Cryptsetup{LUKSKeys: luksDev}, *device, newKeyObj, authKey, nil); err != nil {
 				return err
 			}
 			log.Println("  - New recovery key added and old removed.")

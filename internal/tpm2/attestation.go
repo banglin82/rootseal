@@ -3,8 +3,10 @@ package tpm2
 
 import (
 	"crypto/sha256"
+	"encoding/asn1"
 	"encoding/binary"
 	"fmt"
+	"log"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -198,10 +200,82 @@ func (a *Attestor) GetEnrollment() (*api.TPMEnrollment, error) {
 
 	return &api.TPMEnrollment{
 		EkPublic: nil, // EK not needed for our attestation flow
-		EkCert:   nil,
+		EkCert:   readEKCertificate(a.tpm),
 		AkPublic: akPubBytes,
 		AkName:   akNameBytes,
 	}, nil
+}
+
+// ekCertNVIndices are the TCG-defined NV indices of the RSA 2048 and ECC P256
+// EK certificates.
+var ekCertNVIndices = []tpm2.TPMHandle{0x01C00002, 0x01C0000A}
+
+// readEKCertificate returns the DER EK certificate provisioned in the TPM, or
+// nil if there is none.
+func readEKCertificate(t transport.TPM) []byte {
+	for _, index := range ekCertNVIndices {
+		pub, err := tpm2.NVReadPublic{NVIndex: index}.Execute(t)
+		if err != nil {
+			continue
+		}
+		data, err := readNV(t, index, pub)
+		if err != nil {
+			log.Printf("warning: failed to read EK certificate at NV index 0x%08x: %v", uint32(index), err)
+			continue
+		}
+		// NV indices may be larger than the certificate and padded.
+		var der asn1.RawValue
+		if _, err := asn1.Unmarshal(data, &der); err != nil {
+			log.Printf("warning: NV index 0x%08x does not hold a certificate: %v", uint32(index), err)
+			continue
+		}
+		return der.FullBytes
+	}
+	return nil
+}
+
+// readNV reads a whole NV index in chunks the TPM accepts.
+func readNV(t transport.TPM, index tpm2.TPMHandle, pub *tpm2.NVReadPublicResponse) ([]byte, error) {
+	contents, err := pub.NVPublic.Contents()
+	if err != nil {
+		return nil, err
+	}
+	chunk := nvChunkSize(t)
+	data := make([]byte, 0, contents.DataSize)
+	for offset := 0; offset < int(contents.DataSize); offset += chunk {
+		resp, err := tpm2.NVRead{
+			AuthHandle: tpm2.AuthHandle{Handle: index, Name: pub.NVName, Auth: tpm2.PasswordAuth(nil)},
+			NVIndex:    tpm2.NamedHandle{Handle: index, Name: pub.NVName},
+			Size:       uint16(min(chunk, int(contents.DataSize)-offset)), // #nosec G115 -- at most chunk (<= 1024)
+			Offset:     uint16(offset),                                    // #nosec G115 -- below the uint16 DataSize
+		}.Execute(t)
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, resp.Data.Buffer...)
+	}
+	return data, nil
+}
+
+// nvChunkSize is the largest NV read to request, at most 1024 bytes.
+func nvChunkSize(t transport.TPM) int {
+	const maxChunk = 1024
+	resp, err := tpm2.GetCapability{
+		Capability:    tpm2.TPMCapTPMProperties,
+		Property:      uint32(tpm2.TPMPTNVBufferMax),
+		PropertyCount: 1,
+	}.Execute(t)
+	if err != nil {
+		return maxChunk
+	}
+	props, err := resp.CapabilityData.Data.TPMProperties()
+	if err != nil || len(props.TPMProperty) == 0 || props.TPMProperty[0].Property != tpm2.TPMPTNVBufferMax {
+		return maxChunk
+	}
+	if v := props.TPMProperty[0].Value; v > 0 && v < maxChunk {
+		return int(v)
+	}
+	return maxChunk
 }
 
 // GenerateQuote creates a TPM quote over PCRs with the given nonce

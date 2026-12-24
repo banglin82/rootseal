@@ -19,7 +19,12 @@ Production mode requires all of the following, or the server refuses to start:
 - mTLS with client-certificate verification (`TLS_CLIENT_AUTH=true`, `TLS_CA_FILE` set)
 - A non-empty PCR policy (`TPM_REQUIRED_PCRS`)
 - PCR value enforcement (forced on; per-volume PCRs pinned trust-on-first-use)
-- Vault authentication (`VAULT_ROLE_ID`/`VAULT_SECRET_ID` preferred, or `VAULT_TOKEN`)
+- Vault AppRole authentication (`VAULT_ROLE_ID` and `VAULT_SECRET_ID`); a static
+  `VAULT_TOKEN` is rejected
+- A `DATABASE_URL` with `sslmode=verify-ca` or `sslmode=verify-full`
+- `https://` Vault and KMS endpoints
+- EK certificate verification (`EK_CERT_CA_FILE` set and `EK_VERIFY_STRICT`,
+  which defaults to `true` in production)
 - The unattested `GetKey` path disabled
 - gRPC reflection disabled (`ROOTSEAL_DEBUG` unset)
 
@@ -42,8 +47,8 @@ Production mode requires all of the following, or the server refuses to start:
   `TPM_GENERATED_VALUE` magic is checked.
 - AK object attributes are validated (FixedTPM, FixedParent, Restricted, Sign,
   not Decrypt) so software keys cannot masquerade as TPM-resident AKs.
-- When `EK_CERT_CA_FILE` is set, the EK certificate chain is verified to a
-  trusted manufacturer CA; `EK_VERIFY_STRICT=true` requires it.
+- The EK certificate chain is verified to a trusted manufacturer CA
+  (`EK_CERT_CA_FILE`); production requires it (`EK_VERIFY_STRICT`).
 - PCR values are pinned per volume on first successful attestation and enforced
   thereafter (trust-on-first-use).
 
