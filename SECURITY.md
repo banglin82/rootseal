@@ -106,7 +106,9 @@ A revoked host is refused at key release even with a valid certificate.
   Transit key, so a fully compromised server could unwrap every volume's key.
   Migrating to per-volume Transit keys (policy already allows `volume-*`) is the
   recommended next step. Acceptable for lab/pilot only.
-- **Full TPM credential activation** (`MakeCredential`/`ActivateCredential`) and
-  live-TPM end-to-end validation require a real TPM/swtpm and are not exercised
-  by the unit tests; the server-side verification logic is implemented and unit
-  tested against synthetic quotes.
+- **Full TPM credential activation** (`MakeCredential`/`ActivateCredential`) is
+  not performed, so the server does not prove that an enrolled AK resides in the
+  TPM identified by a given EK. AK creation/loading, PCR reads, quote
+  generation/verification, and encrypted sealing/unsealing are tested end-to-end
+  against the TPM 2.0 reference simulator (`go test -tags tpmsimulator`); they
+  are not validated against physical TPM hardware.

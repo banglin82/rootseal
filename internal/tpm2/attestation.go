@@ -311,7 +311,7 @@ func UnmarshalAKBlob(blob []byte) (*AKBlob, error) {
 	}
 
 	privLen := binary.BigEndian.Uint32(blob[:4])
-	if uint64(privLen) > uint64(len(blob)-4) {
+	if uint64(privLen) > uint64(len(blob)-4) { // #nosec G115 -- len(blob) >= 4 is checked above
 		return nil, fmt.Errorf("blob too short for private key")
 	}
 	privEnd := 4 + int(privLen)
