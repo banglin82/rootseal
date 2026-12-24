@@ -37,10 +37,10 @@ if [ -f /etc/rootseal/ak.blob ]; then
     info "rootseal: Using TPM attestation"
 fi
 
-if /usr/local/bin/rootseal unlock --device="$DEV" --name="$DM_NAME" $TPM_ARGS 2>&1; then
+if /usr/bin/rootseal unlock --device="$DEV" --name="$DM_NAME" $TPM_ARGS 2>&1; then
     info "rootseal: Successfully unlocked $DEV as $DM_NAME"
     # Signal success
-    echo "$DM_NAME" > /tmp/rootseal.unlocked
+    echo "$DM_NAME" > /run/rootseal.unlocked
 else
     warn "rootseal: Failed to unlock via NBDE"
 fi

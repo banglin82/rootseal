@@ -143,6 +143,11 @@ func (db *DB) Close() error {
 	return sqlDB.Close()
 }
 
+var (
+	ErrAgentRevoked = errors.New("agent is revoked")
+	ErrCNRebind     = errors.New("agent authorized CN rebind not allowed")
+)
+
 // UpsertAgent creates or updates an agent record. authorizedCN is the mTLS
 // client identity that is permitted to retrieve this agent's keys. On update
 // the binding is only (re)set when authorizedCN is non-empty so that an
@@ -160,6 +165,12 @@ func (db *DB) UpsertAgent(ctx context.Context, hostname, serial, authorizedCN st
 	var existing Agent
 	err := db.conn.WithContext(ctx).Where("hostname = ? AND serial = ?", hostname, serial).First(&existing).Error
 	if err == nil {
+		if existing.Revoked {
+			return nil, ErrAgentRevoked
+		}
+		if existing.AuthorizedCN != "" && authorizedCN != "" && existing.AuthorizedCN != authorizedCN {
+			return nil, ErrCNRebind
+		}
 		// Update existing
 		existing.Labels = labels
 		existing.LastSeen = time.Now()
@@ -367,13 +378,13 @@ func (db *DB) CreateTPMEnrollment(ctx context.Context, volumeID uuid.UUID, ekPub
 func (db *DB) PinTPMEnrollmentPCRs(ctx context.Context, volumeID uuid.UUID, pinnedPCRs []byte) error {
 	result := db.conn.WithContext(ctx).
 		Model(&TPMEnrollment{}).
-		Where("volume_id = ?", volumeID).
+		Where("volume_id = ? AND (pinned_pcrs IS NULL OR octet_length(pinned_pcrs) = 0)", volumeID).
 		Update("pinned_pcrs", pinnedPCRs)
 	if result.Error != nil {
 		return fmt.Errorf("failed to pin PCRs: %w", result.Error)
 	}
 	if result.RowsAffected == 0 {
-		return fmt.Errorf("no TPM enrollment found for volume")
+		return fmt.Errorf("no unpinned TPM enrollment found for volume")
 	}
 	return nil
 }

@@ -45,6 +45,11 @@ install() {
     # Install TPM AK blob for attestation
     [[ -e /etc/rootseal/ak.blob ]] && inst_simple /etc/rootseal/ak.blob
 
+    # Install mTLS client credentials for the control plane connection
+    [[ -e /etc/rootseal/certs/agent.crt ]] && inst_simple /etc/rootseal/certs/agent.crt
+    [[ -e /etc/rootseal/certs/agent.key ]] && inst_simple /etc/rootseal/certs/agent.key
+    [[ -e /etc/rootseal/certs/ca.crt ]] && inst_simple /etc/rootseal/certs/ca.crt
+
     # Install required libraries for DNS resolution
     inst_libdir_file "libnss_dns.so.*" "libnss_files.so.*" "libresolv.so.*"
 

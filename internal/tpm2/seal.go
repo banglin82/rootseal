@@ -2,6 +2,7 @@
 package tpm2
 
 import (
+	"encoding/binary"
 	"fmt"
 
 	"github.com/google/go-tpm/tpm2"
@@ -69,6 +70,7 @@ func (a *Attestor) Seal(data []byte, pcrs []int) ([]byte, error) {
 				tpm2.TPMAlgSHA256,
 				16,
 				tpm2.Salted(a.srkHandle, *srkPubContents),
+				tpm2.AESEncryption(128, tpm2.EncryptIn),
 			),
 		},
 		InPublic: tpm2.New2B(sealTemplate),
@@ -142,7 +144,9 @@ func (a *Attestor) Unseal(sealedData []byte, pcrs []int) ([]byte, error) {
 	// Create policy session if PCRs specified
 	var auth tpm2.Session
 	if len(pcrs) > 0 {
-		sess, cleanup, err := tpm2.PolicySession(a.tpm, tpm2.TPMAlgSHA256, 16)
+		sess, cleanup, err := tpm2.PolicySession(a.tpm, tpm2.TPMAlgSHA256, 16,
+			tpm2.Salted(a.srkHandle, *srkPubContents),
+			tpm2.AESEncryption(128, tpm2.EncryptOut))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create policy session: %w", err)
 		}
@@ -172,7 +176,9 @@ func (a *Attestor) Unseal(sealedData []byte, pcrs []int) ([]byte, error) {
 
 		auth = sess
 	} else {
-		auth = tpm2.PasswordAuth(nil)
+		auth = tpm2.HMAC(tpm2.TPMAlgSHA256, 16,
+			tpm2.Salted(a.srkHandle, *srkPubContents),
+			tpm2.AESEncryption(128, tpm2.EncryptOut))
 	}
 
 	// Unseal the data
@@ -215,17 +221,18 @@ func UnmarshalSealedBlob(blob []byte) (*SealedBlob, error) {
 		return nil, fmt.Errorf("blob too short")
 	}
 
-	privLen := int(blob[0])<<24 | int(blob[1])<<16 | int(blob[2])<<8 | int(blob[3])
-	if len(blob) < 4+privLen {
+	privLen := binary.BigEndian.Uint32(blob[:4])
+	if uint64(privLen) > uint64(len(blob)-4) {
 		return nil, fmt.Errorf("blob too short for private key")
 	}
+	privEnd := 4 + int(privLen)
 
-	priv, err := tpm2.Unmarshal[tpm2.TPM2BPrivate](blob[4 : 4+privLen])
+	priv, err := tpm2.Unmarshal[tpm2.TPM2BPrivate](blob[4:privEnd])
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal private: %w", err)
 	}
 
-	pub, err := tpm2.Unmarshal[tpm2.TPM2BPublic](blob[4+privLen:])
+	pub, err := tpm2.Unmarshal[tpm2.TPM2BPublic](blob[privEnd:])
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal public: %w", err)
 	}

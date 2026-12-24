@@ -180,14 +180,13 @@ func HandlePostImaging(args []string) error {
 		ctx = metadata.AppendToOutgoingContext(ctx, "x-rootseal-enrollment-token", tokenVal)
 	}
 	postImagingRes, err := c.PostImaging(ctx, &api.PostImagingRequest{
-		DevicePath:      *device,
-		Hostname:        sysInfo.Hostname,
-		Username:        sysInfo.Username,
-		Serial:          sysInfo.Serial,
-		CurrentPassword: currentPass,
-		NewRecoveryKey:  newKey,
-		Labels:          sysInfo.Labels,
-		TpmEnrollment:   tpmEnrollment,
+		DevicePath:     *device,
+		Hostname:       sysInfo.Hostname,
+		Username:       sysInfo.Username,
+		Serial:         sysInfo.Serial,
+		NewRecoveryKey: newKey,
+		Labels:         sysInfo.Labels,
+		TpmEnrollment:  tpmEnrollment,
 	})
 	if err != nil {
 		return fmt.Errorf("PostImaging RPC failed: %w", err)
@@ -200,8 +199,10 @@ func HandlePostImaging(args []string) error {
 	// Make copies of keys for LUKS operations (original slices will be zeroed on return)
 	newKeyCopy := make([]byte, len(newKey))
 	copy(newKeyCopy, newKey)
+	defer SecureZero(newKeyCopy)
 	authKeyCopy := make([]byte, len(currentPass))
 	copy(authKeyCopy, currentPass)
+	defer SecureZero(authKeyCopy)
 	newKeyObj := encryption.NewKey(1, newKeyCopy)
 	authKey := encryption.NewKey(encryption.AnyKeyslot, authKeyCopy)
 

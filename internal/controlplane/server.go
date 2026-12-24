@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -74,6 +75,7 @@ type server struct {
 	ekVerifyStrict bool           // If true, reject enrollments without a valid EK cert
 
 	// Security policy (set from ServerConfig; secure-by-default).
+	production             bool // Running with ServerConfig.Production
 	requireAuth            bool // Enforce per-volume mTLS-identity authorization on key access
 	allowUnattestedGetKey  bool // Allow the legacy GetKey path that returns a key without TPM attestation
 	requireEnrollmentToken bool // Require a valid single-use enrollment token for PostImaging
@@ -88,6 +90,10 @@ type server struct {
 // agents from having direct Vault access.
 func (s *server) Attest(ctx context.Context, in *api.AttestationRequest) (*api.AttestationResponse, error) {
 	slog.Info("received attestation request")
+
+	if s.production || s.requireAuth || s.vaultClient == nil {
+		return nil, status.Error(codes.Unimplemented, "Attest RPC is disabled")
+	}
 
 	_, err := s.vaultClient.Auth.AppRoleLogin(ctx, schema.AppRoleLoginRequest{
 		RoleId:   in.GetRoleId(),
@@ -126,8 +132,7 @@ func (s *server) GetKey(ctx context.Context, in *api.KeyRequest) (*api.KeyRespon
 	// Look up the volume in the database
 	volume, err := s.db.GetVolumeByUUID(ctx, volumeUUID)
 	if err != nil {
-		slog.Error("failed to find volume", "volume_uuid", volumeUUID, "error", err)
-		return nil, status.Errorf(codes.NotFound, "volume not found: %v", err)
+		return nil, s.volumeLookupError(volumeUUID, err)
 	}
 
 	// Enforce per-host authorization bound to the enrolled mTLS identity.
@@ -140,14 +145,14 @@ func (s *server) GetKey(ctx context.Context, in *api.KeyRequest) (*api.KeyRespon
 	keyVersion, err := s.db.GetKeyVersion(ctx, volume.ID, requestedVersion)
 	if err != nil {
 		slog.Error("failed to get key version", "volume_id", volume.ID, "version", requestedVersion, "error", err)
-		return nil, status.Errorf(codes.NotFound, "key version not found: %v", err)
+		return nil, status.Error(codes.NotFound, "key version not found")
 	}
 
 	// Unwrap the key using Vault Transit
 	plaintext, err := s.vaultService.UnwrapKey(ctx, keyVersion.WrappedKey)
 	if err != nil {
 		slog.Error("failed to unwrap key", "volume_uuid", volumeUUID, "error", err)
-		return nil, status.Errorf(codes.Internal, "failed to unwrap key: %v", err)
+		return nil, status.Error(codes.Internal, "failed to unwrap key")
 	}
 
 	cn, _ := PeerCNFromContext(ctx)
@@ -161,6 +166,16 @@ func (s *server) GetKey(ctx context.Context, in *api.KeyRequest) (*api.KeyRespon
 	}, nil
 }
 
+// volumeLookupError hides whether a volume exists from callers when per-host
+// authorization is enforced, matching the authorizeVolume denial.
+func (s *server) volumeLookupError(volumeUUID string, err error) error {
+	slog.Error("failed to find volume", "volume_uuid", volumeUUID, "error", err)
+	if s.requireAuth {
+		return status.Error(codes.PermissionDenied, "not authorized")
+	}
+	return status.Error(codes.NotFound, "volume not found")
+}
+
 // GetNonce generates a nonce for TPM attestation challenge
 func (s *server) GetNonce(ctx context.Context, in *api.NonceRequest) (*api.NonceResponse, error) {
 	volumeUUID := in.GetVolumeUuid()
@@ -171,7 +186,7 @@ func (s *server) GetNonce(ctx context.Context, in *api.NonceRequest) (*api.Nonce
 	// Look up the volume to get its ID
 	volume, err := s.db.GetVolumeByUUID(ctx, volumeUUID)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "volume not found: %v", err)
+		return nil, s.volumeLookupError(volumeUUID, err)
 	}
 
 	// A host may only obtain a challenge nonce for a volume it is authorized for.
@@ -182,12 +197,14 @@ func (s *server) GetNonce(ctx context.Context, in *api.NonceRequest) (*api.Nonce
 	// Generate 32-byte random nonce
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to generate nonce: %v", err)
+		slog.Error("failed to generate nonce", "error", err)
+		return nil, status.Error(codes.Internal, "failed to generate nonce")
 	}
 
 	// Store nonce for later validation
 	if err := s.db.CreateNonce(ctx, volume.ID, nonce); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to store nonce: %v", err)
+		slog.Error("failed to store nonce", "volume_uuid", volumeUUID, "error", err)
+		return nil, status.Error(codes.Internal, "failed to store nonce")
 	}
 
 	slog.Info("generated attestation nonce", "volume_uuid", volumeUUID)
@@ -213,7 +230,7 @@ func (s *server) GetKeyWithAttestation(ctx context.Context, in *api.AttestationK
 	// Look up the volume
 	volume, err := s.db.GetVolumeByUUID(ctx, volumeUUID)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "volume not found: %v", err)
+		return nil, s.volumeLookupError(volumeUUID, err)
 	}
 
 	// Enforce per-host authorization bound to the enrolled mTLS identity.
@@ -224,7 +241,8 @@ func (s *server) GetKeyWithAttestation(ctx context.Context, in *api.AttestationK
 	// Get TPM enrollment for this volume
 	enrollment, err := s.db.GetTPMEnrollment(ctx, volume.ID)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to get TPM enrollment: %v", err)
+		slog.Error("failed to get TPM enrollment", "volume_uuid", volumeUUID, "error", err)
+		return nil, status.Error(codes.Internal, "failed to get TPM enrollment")
 	}
 	if enrollment == nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "no TPM enrollment found for volume")
@@ -297,13 +315,15 @@ func (s *server) GetKeyWithAttestation(ctx context.Context, in *api.AttestationK
 	// Get the key version
 	keyVersion, err := s.db.GetKeyVersion(ctx, volume.ID, 0) // Latest
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "key version not found: %v", err)
+		slog.Error("failed to get key version", "volume_uuid", volumeUUID, "error", err)
+		return nil, status.Error(codes.NotFound, "key version not found")
 	}
 
 	// Unwrap the key
 	plaintext, err := s.vaultService.UnwrapKey(ctx, keyVersion.WrappedKey)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to unwrap key: %v", err)
+		slog.Error("failed to unwrap key", "volume_uuid", volumeUUID, "error", err)
+		return nil, status.Error(codes.Internal, "failed to unwrap key")
 	}
 
 	slog.Info("returning key after TPM attestation", "volume_uuid", volumeUUID, "version", keyVersion.Version)
@@ -389,6 +409,9 @@ func (cfg ServerConfig) Validate() error {
 		if cfg.Debug {
 			return fmt.Errorf("production mode forbids debug gRPC reflection")
 		}
+		if strings.Contains(strings.ToLower(cfg.DatabaseURL), "sslmode=disable") {
+			return fmt.Errorf("production mode requires TLS for database connections (remove sslmode=disable)")
+		}
 		return nil
 	}
 
@@ -458,7 +481,7 @@ func NewServerWithConfig(cfg ServerConfig) error {
 		slog.Info("vault authenticated via AppRole")
 
 		// Renew the token periodically in the background
-		go renewVaultToken(vaultClient, resp.Auth.LeaseDuration)
+		go renewVaultToken(vaultClient, cfg.VaultRoleID, cfg.VaultSecretID, resp.Auth.LeaseDuration)
 	} else if cfg.VaultToken != "" {
 		if err := vaultClient.SetToken(cfg.VaultToken); err != nil {
 			return fmt.Errorf("failed to set vault token: %w", err)
@@ -532,11 +555,10 @@ func NewServerWithConfig(cfg ServerConfig) error {
 	interceptors := []grpc.UnaryServerInterceptor{
 		RecoveryInterceptor(),
 		TimeoutInterceptor(30 * time.Second),
-		RateLimitInterceptor(50, 100),
-		LoggingInterceptor(),
 	}
+	streamInterceptors := []grpc.StreamServerInterceptor{RecoveryStreamInterceptor()}
 
-	var grpcOpts []grpc.ServerOption
+	grpcOpts := []grpc.ServerOption{grpc.MaxRecvMsgSize(1 << 20)}
 	if cfg.TLS != nil {
 		creds, err := NewServerTransportCredentials(*cfg.TLS)
 		if err != nil {
@@ -544,12 +566,18 @@ func NewServerWithConfig(cfg ServerConfig) error {
 		}
 		grpcOpts = append(grpcOpts, grpc.Creds(creds))
 		interceptors = append(interceptors, MTLSInterceptor())
+		streamInterceptors = append(streamInterceptors, MTLSStreamInterceptor())
 		slog.Info("TLS enabled", "cert", cfg.TLS.CertFile, "client_auth", cfg.TLS.ClientAuth)
 	} else {
 		slog.Warn("TLS is DISABLED — running in insecure mode (dev only)")
 	}
 
-	grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(interceptors...))
+	// After MTLSInterceptor so that rate limits apply per client CN.
+	interceptors = append(interceptors, RateLimitInterceptor(50, 100), LoggingInterceptor())
+	grpcOpts = append(grpcOpts,
+		grpc.ChainUnaryInterceptor(interceptors...),
+		grpc.ChainStreamInterceptor(streamInterceptors...),
+	)
 	s := grpc.NewServer(grpcOpts...)
 
 	srv := &server{
@@ -557,6 +585,7 @@ func NewServerWithConfig(cfg ServerConfig) error {
 		vaultService:           vaultService,
 		kmsProvider:            kmsProvider,
 		db:                     db,
+		production:             cfg.Production,
 		pcrPolicy:              pcrPolicy,
 		quoteVerifier:          tpm2.NewVerifier(),
 		ekTrustStore:           ekTrustStore,
@@ -602,24 +631,41 @@ func NewServerWithConfig(cfg ServerConfig) error {
 	return s.Serve(lis)
 }
 
-// renewVaultToken periodically renews the Vault token before it expires.
-func renewVaultToken(client *vault.Client, leaseDurationSec int) {
+// renewVaultToken periodically renews the Vault token before it expires, and
+// logs in again with AppRole once it can no longer be renewed.
+func renewVaultToken(client *vault.Client, roleID, secretID string, leaseDurationSec int) {
 	// Renew at half the lease duration to avoid last-minute races
-	renewInterval := time.Duration(leaseDurationSec) * time.Second / 2
-	if renewInterval < 30*time.Second {
-		renewInterval = 30 * time.Second
+	renewInterval := func(leaseSec int) time.Duration {
+		return max(time.Duration(leaseSec)*time.Second/2, 30*time.Second)
 	}
 
-	ticker := time.NewTicker(renewInterval)
+	ticker := time.NewTicker(renewInterval(leaseDurationSec))
 	defer ticker.Stop()
 
 	for range ticker.C {
 		resp, err := client.Auth.TokenRenewSelf(context.Background(), schema.TokenRenewSelfRequest{})
-		if err != nil {
-			slog.Error("failed to renew vault token", "error", err)
+		if err == nil {
+			slog.Info("vault token renewed", "lease_duration", resp.Auth.LeaseDuration)
+			// The lease shrinks as the token approaches token_max_ttl.
+			ticker.Reset(renewInterval(resp.Auth.LeaseDuration))
 			continue
 		}
-		slog.Info("vault token renewed", "lease_duration", resp.Auth.LeaseDuration)
+		slog.Error("failed to renew vault token", "error", err)
+
+		login, err := client.Auth.AppRoleLogin(context.Background(), schema.AppRoleLoginRequest{
+			RoleId:   roleID,
+			SecretId: secretID,
+		})
+		if err != nil {
+			slog.Error("vault AppRole re-login failed", "error", err)
+			continue
+		}
+		if err := client.SetToken(login.Auth.ClientToken); err != nil {
+			slog.Error("failed to set vault token from AppRole", "error", err)
+			continue
+		}
+		slog.Info("vault re-authenticated via AppRole")
+		ticker.Reset(renewInterval(login.Auth.LeaseDuration))
 	}
 }
 
@@ -640,6 +686,50 @@ func startNonceCleanup(db *DB, interval time.Duration) {
 	}
 }
 
+// internalError logs err and returns an Internal status that does not expose it.
+func internalError(msg string, err error) error {
+	slog.Error(msg, "error", err)
+	return status.Error(codes.Internal, msg)
+}
+
+func denyAKRebind(volumeUUID, hostname, cn string) error {
+	slog.Warn("rejected TPM AK rebind", "volume_uuid", volumeUUID)
+	auditDeny("enrollment", hostname, cn, "AK rebind attempt")
+	return status.Error(codes.PermissionDenied, "TPM AK rebind not allowed")
+}
+
+// validateTPMEnrollment checks the AK and EK certificate of an enrollment.
+// Enrollment is mandatory in production.
+func (s *server) validateTPMEnrollment(tpmEnroll *api.TPMEnrollment) error {
+	if tpmEnroll == nil {
+		if s.production || (s.requireAuth && s.enforcePCRValues) {
+			return status.Error(codes.InvalidArgument, "tpm_enrollment is required")
+		}
+		return nil
+	}
+
+	if _, err := tpm2.ValidateAKPublic(tpmEnroll.GetAkPublic()); err != nil {
+		slog.Warn("rejected AK public", "error", err)
+		return status.Error(codes.InvalidArgument, "invalid AK public key")
+	}
+
+	// Verify EK certificate if a trust store is configured
+	if ekCert := tpmEnroll.GetEkCert(); len(ekCert) > 0 {
+		if err := tpm2.NewVerifier().VerifyEKCertificate(ekCert, s.ekTrustStore); err != nil {
+			slog.Warn("EK certificate verification failed", "error", err)
+			if s.ekVerifyStrict {
+				return status.Error(codes.Unauthenticated, "EK certificate verification failed")
+			}
+			slog.Warn("EK verification non-strict: accepting enrollment despite invalid EK cert")
+		} else {
+			slog.Info("EK certificate verified")
+		}
+	} else if s.ekVerifyStrict {
+		return status.Error(codes.InvalidArgument, "EK certificate required but not provided")
+	}
+	return nil
+}
+
 // PostImaging implements api.AgentServiceServer
 func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*api.PostImagingResponse, error) {
 	slog.Info("received post-imaging request", "device", in.GetDevicePath(), "hostname", in.GetHostname())
@@ -658,6 +748,12 @@ func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*
 	// The mTLS client identity (if any) is bound to the agent at enrollment and
 	// later required for key release.
 	cn, _ := PeerCNFromContext(ctx)
+
+	// Reject bad TPM material before consuming the token or persisting anything.
+	tpmEnroll := in.GetTpmEnrollment()
+	if err := s.validateTPMEnrollment(tpmEnroll); err != nil {
+		return nil, err
+	}
 
 	// Require a valid single-use enrollment token to prevent rogue
 	// self-enrollment. The token is supplied out-of-band via gRPC metadata,
@@ -691,14 +787,18 @@ func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*
 	// Upsert agent record, binding it to the authenticated client identity.
 	agent, err := s.db.UpsertAgent(ctx, in.GetHostname(), in.GetSerial(), cn, labels)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to upsert agent: %v", err)
+		if errors.Is(err, ErrAgentRevoked) || errors.Is(err, ErrCNRebind) {
+			auditDeny("enrollment", in.GetHostname(), cn, err.Error())
+			return nil, status.Error(codes.PermissionDenied, "not authorized")
+		}
+		return nil, internalError("failed to upsert agent", err)
 	}
 	slog.Info("agent record upserted", "hostname", agent.Hostname, "agent_id", agent.ID)
 
 	// Check if volume already exists for idempotency
 	existingVolume, err := s.db.GetVolumeByDevicePath(ctx, agent.ID, in.GetDevicePath())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to check existing volume: %v", err)
+		return nil, internalError("failed to check existing volume", err)
 	}
 
 	var volume *Volume
@@ -707,9 +807,20 @@ func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*
 	if existingVolume != nil {
 		// Volume exists, check latest key version for idempotency
 		volume = existingVolume
+
+		// Refuse an AK rebind before any key material is written.
+		if tpmEnroll != nil {
+			enrolled, err := s.db.GetTPMEnrollment(ctx, volume.ID)
+			if err != nil {
+				return nil, internalError("failed to get TPM enrollment", err)
+			}
+			if enrolled != nil && !bytes.Equal(enrolled.AKPublic, tpmEnroll.GetAkPublic()) {
+				return nil, denyAKRebind(volume.UUID, in.GetHostname(), cn)
+			}
+		}
 		latestKey, err := s.db.GetLatestKeyVersion(ctx, volume.ID)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to get latest key version: %v", err)
+			return nil, internalError("failed to get latest key version", err)
 		}
 		if latestKey != nil {
 			nextVersion = latestKey.Version + 1
@@ -720,7 +831,7 @@ func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*
 		volumeUUID := uuid.New().String()
 		volume, err = s.db.UpsertVolume(ctx, agent.ID, in.GetDevicePath(), volumeUUID)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to create volume: %v", err)
+			return nil, internalError("failed to create volume", err)
 		}
 		slog.Info("created new volume", "volume_uuid", volume.UUID)
 	}
@@ -728,7 +839,7 @@ func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*
 	// Wrap the recovery key using Vault Transit
 	encryptResp, err := s.vaultService.WrapKey(ctx, in.GetNewRecoveryKey())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to wrap recovery key: %v", err)
+		return nil, internalError("failed to wrap recovery key", err)
 	}
 	slog.Debug("recovery key wrapped with vault transit")
 
@@ -750,7 +861,7 @@ func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*
 
 	err = s.vaultService.StoreKeyMetadata(ctx, kvPath, metadata)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to store key metadata: %v", err)
+		return nil, internalError("failed to store key metadata", err)
 	}
 	slog.Debug("key metadata stored", "kv_path", kvPath)
 
@@ -758,28 +869,12 @@ func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*
 	vaultKeyID := fmt.Sprintf("%s/v%d", volume.UUID, nextVersion)
 	keyVersion, err := s.db.CreateKeyVersion(ctx, volume.ID, nextVersion, vaultKeyID, encryptResp.Ciphertext)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to create key version: %v", err)
+		return nil, internalError("failed to create key version", err)
 	}
 	slog.Info("key version created", "version", keyVersion.Version, "volume_uuid", volume.UUID)
 
 	// Store TPM enrollment if provided
-	if tpmEnroll := in.GetTpmEnrollment(); tpmEnroll != nil {
-		// Verify EK certificate if a trust store is configured
-		verifier := tpm2.NewVerifier()
-		if ekCert := tpmEnroll.GetEkCert(); len(ekCert) > 0 {
-			if err := verifier.VerifyEKCertificate(ekCert, s.ekTrustStore); err != nil {
-				slog.Warn("EK certificate verification failed", "volume_uuid", volume.UUID, "error", err)
-				if s.ekVerifyStrict {
-					return nil, status.Errorf(codes.Unauthenticated, "EK certificate verification failed: %v", err)
-				}
-				slog.Warn("EK verification non-strict: accepting enrollment despite invalid EK cert")
-			} else {
-				slog.Info("EK certificate verified", "volume_uuid", volume.UUID)
-			}
-		} else if s.ekVerifyStrict {
-			return nil, status.Errorf(codes.InvalidArgument, "EK certificate required but not provided")
-		}
-
+	if tpmEnroll != nil {
 		_, err := s.db.CreateTPMEnrollment(ctx, volume.ID,
 			tpmEnroll.GetEkPublic(),
 			tpmEnroll.GetEkCert(),
@@ -789,12 +884,10 @@ func (s *server) PostImaging(ctx context.Context, in *api.PostImagingRequest) (*
 		if errors.Is(err, ErrAKRebind) {
 			// Refuse to rebind an already-enrolled volume to a different TPM AK;
 			// this blocks rogue re-enrollment that would hijack trust.
-			slog.Warn("rejected TPM AK rebind", "volume_uuid", volume.UUID)
-			auditDeny("enrollment", in.GetHostname(), cn, "AK rebind attempt")
-			return nil, status.Error(codes.PermissionDenied, "TPM AK rebind not allowed")
+			return nil, denyAKRebind(volume.UUID, in.GetHostname(), cn)
 		}
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to store TPM enrollment: %v", err)
+			return nil, internalError("failed to store TPM enrollment", err)
 		}
 		slog.Info("TPM enrollment stored", "volume_uuid", volume.UUID)
 	}

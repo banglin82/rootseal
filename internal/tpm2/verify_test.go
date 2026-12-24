@@ -19,10 +19,16 @@ type akOptions struct {
 	restricted  bool
 	sign        bool
 	decrypt     bool
+
+	sensitiveDataOrigin bool
+	keyBits             tpm2.TPMKeyBits
 }
 
 func defaultAKOptions() akOptions {
-	return akOptions{fixedTPM: true, fixedParent: true, restricted: true, sign: true, decrypt: false}
+	return akOptions{
+		fixedTPM: true, fixedParent: true, restricted: true, sign: true, decrypt: false,
+		sensitiveDataOrigin: true, keyBits: 2048,
+	}
 }
 
 // buildAKPublic constructs a marshaled TPM2B_PUBLIC for an RSA AK whose modulus
@@ -35,7 +41,7 @@ func buildAKPublic(t *testing.T, key *rsa.PrivateKey, opts akOptions) []byte {
 		ObjectAttributes: tpm2.TPMAObject{
 			FixedTPM:            opts.fixedTPM,
 			FixedParent:         opts.fixedParent,
-			SensitiveDataOrigin: true,
+			SensitiveDataOrigin: opts.sensitiveDataOrigin,
 			UserWithAuth:        true,
 			Restricted:          opts.restricted,
 			SignEncrypt:         opts.sign,
@@ -48,7 +54,7 @@ func buildAKPublic(t *testing.T, key *rsa.PrivateKey, opts akOptions) []byte {
 					HashAlg: tpm2.TPMAlgSHA256,
 				}),
 			},
-			KeyBits: 2048,
+			KeyBits: opts.keyBits,
 		}),
 		Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgRSA, &tpm2.TPM2BPublicKeyRSA{
 			Buffer: key.N.Bytes(),
@@ -61,6 +67,12 @@ func buildAKPublic(t *testing.T, key *rsa.PrivateKey, opts akOptions) []byte {
 // buildQuote constructs a TPM quote signed by key over the given nonce and PCR
 // set. When magicOK is false the magic field is set to an invalid value.
 func buildQuote(t *testing.T, key *rsa.PrivateKey, nonce []byte, pcrIndices []int, pcrDigests map[int][]byte, magicOK bool) *api.TPMQuote {
+	t.Helper()
+	return buildQuoteWithBank(t, key, nonce, pcrIndices, pcrDigests, magicOK, tpm2.TPMAlgSHA256)
+}
+
+// buildQuoteWithBank is buildQuote with a configurable PCR selection bank.
+func buildQuoteWithBank(t *testing.T, key *rsa.PrivateKey, nonce []byte, pcrIndices []int, pcrDigests map[int][]byte, magicOK bool, bank tpm2.TPMAlgID) *api.TPMQuote {
 	t.Helper()
 
 	mask, err := createPCRSelector(pcrIndices)
@@ -82,7 +94,7 @@ func buildQuote(t *testing.T, key *rsa.PrivateKey, nonce []byte, pcrIndices []in
 		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
 			PCRSelect: tpm2.TPMLPCRSelection{
 				PCRSelections: []tpm2.TPMSPCRSelection{
-					{Hash: tpm2.TPMAlgSHA256, PCRSelect: mask},
+					{Hash: bank, PCRSelect: mask},
 				},
 			},
 			PCRDigest: tpm2.TPM2BDigest{Buffer: pcrDigest},
@@ -257,5 +269,113 @@ func TestVerifyQuote_BadMagic(t *testing.T) {
 	v := NewVerifier()
 	if err := v.VerifyQuote(akPub, nonce, q); err == nil {
 		t.Fatal("VerifyQuote: expected rejection of non-TPM_GENERATED magic, got nil")
+	}
+}
+
+func TestVerifyQuote_RejectsUnquotedExtraPCR(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	akPub := buildAKPublic(t, key, defaultAKOptions())
+	nonce := testNonce()
+	_, digests := testPCRs()
+	q := buildQuote(t, key, nonce, []int{0}, digests, true)
+	q.Pcrs = append(q.Pcrs, &api.PCRValue{Index: 7, Digest: make([]byte, 32)})
+
+	if err := NewVerifier().VerifyQuote(akPub, nonce, q); err == nil {
+		t.Fatal("VerifyQuote: expected rejection of PCR not covered by the quote, got nil")
+	}
+}
+
+func TestVerifyQuote_RejectsEmptyPCRSelection(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	akPub := buildAKPublic(t, key, defaultAKOptions())
+	nonce := testNonce()
+	_, digests := testPCRs()
+	q := buildQuote(t, key, nonce, []int{}, digests, true)
+	q.Pcrs = []*api.PCRValue{
+		{Index: 0, Digest: digests[0]},
+		{Index: 7, Digest: digests[7]},
+	}
+
+	if err := NewVerifier().VerifyQuote(akPub, nonce, q); err == nil {
+		t.Fatal("VerifyQuote: expected rejection of empty PCR selection, got nil")
+	}
+}
+
+func TestVerifyQuote_RejectsNonSHA256PCRBank(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	akPub := buildAKPublic(t, key, defaultAKOptions())
+	nonce := testNonce()
+	idx, digests := testPCRs()
+	q := buildQuoteWithBank(t, key, nonce, idx, digests, true, tpm2.TPMAlgSHA1)
+
+	if err := NewVerifier().VerifyQuote(akPub, nonce, q); err == nil {
+		t.Fatal("VerifyQuote: expected rejection of non-SHA256 PCR bank, got nil")
+	}
+}
+
+func TestVerifyQuote_RejectsMissingSensitiveDataOrigin(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	opts := defaultAKOptions()
+	opts.sensitiveDataOrigin = false
+	akPub := buildAKPublic(t, key, opts)
+	nonce := testNonce()
+	idx, digests := testPCRs()
+	q := buildQuote(t, key, nonce, idx, digests, true)
+
+	if err := NewVerifier().VerifyQuote(akPub, nonce, q); err == nil {
+		t.Fatal("VerifyQuote: expected rejection of AK without sensitiveDataOrigin, got nil")
+	}
+}
+
+func TestVerifyQuote_RejectsWeakRSAKey(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	opts := defaultAKOptions()
+	opts.keyBits = 1024
+	akPub := buildAKPublic(t, key, opts)
+	nonce := testNonce()
+	idx, digests := testPCRs()
+	q := buildQuote(t, key, nonce, idx, digests, true)
+
+	if err := NewVerifier().VerifyQuote(akPub, nonce, q); err == nil {
+		t.Fatal("VerifyQuote: expected rejection of 1024-bit AK, got nil")
+	}
+}
+
+func TestCreatePCRSelector_RejectsNegativeIndex(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("createPCRSelector panicked on negative index: %v", r)
+		}
+	}()
+
+	if _, err := createPCRSelector([]int{-1}); err == nil {
+		t.Fatal("createPCRSelector: expected error for negative index, got nil")
+	}
+}
+
+func TestUnmarshalAKBlob_RejectsOversizedLength(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("UnmarshalAKBlob panicked on oversized length: %v", r)
+		}
+	}()
+
+	if _, err := UnmarshalAKBlob([]byte{0xff, 0xff, 0xff, 0xff, 0x01}); err == nil {
+		t.Fatal("UnmarshalAKBlob: expected error for oversized length, got nil")
 	}
 }

@@ -35,6 +35,7 @@ cat <<EOF
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
 keyUsage = digitalSignature, nonRepudiation, keyEncipherment, dataEncipherment
+extendedKeyUsage = serverAuth
 subjectAltName = @alt_names
 
 [alt_names]
@@ -52,7 +53,13 @@ openssl genrsa -out "$CERT_DIR/agent.key" 4096
 openssl req -subj "/C=US/ST=CA/O=Cryptor Dev/CN=${AGENT_CN}" -new -key "$CERT_DIR/agent.key" -out "$CERT_DIR/agent.csr"
 
 # Generate agent certificate
-openssl x509 -req -in "$CERT_DIR/agent.csr" -CA "$CERT_DIR/ca.crt" -CAkey "$CERT_DIR/ca.key" -CAcreateserial -out "$CERT_DIR/agent.crt" -days 365 -sha256
+openssl x509 -req -in "$CERT_DIR/agent.csr" -CA "$CERT_DIR/ca.crt" -CAkey "$CERT_DIR/ca.key" -CAcreateserial -out "$CERT_DIR/agent.crt" -days 365 -sha256 -extfile <(
+cat <<EOT
+basicConstraints=CA:FALSE
+keyUsage = digitalSignature
+extendedKeyUsage = clientAuth
+EOT
+)
 
 # Generate init private key
 openssl genrsa -out "$CERT_DIR/init.key" 4096
@@ -61,7 +68,13 @@ openssl genrsa -out "$CERT_DIR/init.key" 4096
 openssl req -subj "/C=US/ST=CA/O=Cryptor Dev/CN=rootseal-init" -new -key "$CERT_DIR/init.key" -out "$CERT_DIR/init.csr"
 
 # Generate init certificate
-openssl x509 -req -in "$CERT_DIR/init.csr" -CA "$CERT_DIR/ca.crt" -CAkey "$CERT_DIR/ca.key" -CAcreateserial -out "$CERT_DIR/init.crt" -days 365 -sha256
+openssl x509 -req -in "$CERT_DIR/init.csr" -CA "$CERT_DIR/ca.crt" -CAkey "$CERT_DIR/ca.key" -CAcreateserial -out "$CERT_DIR/init.crt" -days 365 -sha256 -extfile <(
+cat <<EOT
+basicConstraints=CA:FALSE
+keyUsage = digitalSignature
+extendedKeyUsage = clientAuth
+EOT
+)
 
 # Clean up CSRs
 rm "$CERT_DIR"/*.csr

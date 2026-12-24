@@ -93,8 +93,14 @@ func enrollmentTokenFromContext(ctx context.Context) string {
 // pcrsToPinned serializes the PCR values from a quote into a stable JSON map of
 // PCR index -> lowercase hex digest, suitable for storage and comparison.
 func pcrsToPinned(pcrs []*api.PCRValue) ([]byte, error) {
+	if len(pcrs) == 0 {
+		return nil, fmt.Errorf("no PCR values to pin")
+	}
 	m := make(map[string]string, len(pcrs))
 	for _, p := range pcrs {
+		if len(p.GetDigest()) == 0 {
+			return nil, fmt.Errorf("PCR %d has an empty digest", p.GetIndex())
+		}
 		m[fmt.Sprintf("%d", p.GetIndex())] = hex.EncodeToString(p.GetDigest())
 	}
 	return json.Marshal(m)
@@ -108,6 +114,9 @@ func pcrsMatchPinned(pinned []byte, pcrs []*api.PCRValue) (bool, error) {
 	if err := json.Unmarshal(pinned, &want); err != nil {
 		return false, err
 	}
+	if len(want) == 0 {
+		return false, nil
+	}
 	got := make(map[string]string, len(pcrs))
 	for _, p := range pcrs {
 		got[fmt.Sprintf("%d", p.GetIndex())] = hex.EncodeToString(p.GetDigest())
@@ -120,6 +129,9 @@ func pcrsMatchPinned(pinned []byte, pcrs []*api.PCRValue) (bool, error) {
 	}
 	sort.Strings(idxs)
 	for _, idx := range idxs {
+		if want[idx] == "" {
+			return false, nil
+		}
 		if subtle.ConstantTimeCompare([]byte(want[idx]), []byte(got[idx])) != 1 {
 			return false, nil
 		}

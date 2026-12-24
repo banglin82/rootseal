@@ -2,8 +2,13 @@ package controlplane
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -243,5 +248,178 @@ func TestConfigValidate_NonProdRefusesNoTLSUnlessOptIn(t *testing.T) {
 	}
 	if err := (ServerConfig{Production: false, AllowInsecure: true}).Validate(); err != nil {
 		t.Fatalf("expected AllowInsecure to permit no-TLS dev mode, got %v", err)
+	}
+}
+
+// newAKPublic returns a marshaled TPM2B_PUBLIC for a fresh, well-formed AK.
+func newAKPublic(t *testing.T) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	return tpm2.Marshal(tpm2.New2B(tpm2.TPMTPublic{
+		Type:    tpm2.TPMAlgRSA,
+		NameAlg: tpm2.TPMAlgSHA256,
+		ObjectAttributes: tpm2.TPMAObject{
+			FixedTPM:            true,
+			FixedParent:         true,
+			SensitiveDataOrigin: true,
+			UserWithAuth:        true,
+			Restricted:          true,
+			SignEncrypt:         true,
+		},
+		Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgRSA, &tpm2.TPMSRSAParms{
+			Scheme: tpm2.TPMTRSAScheme{
+				Scheme: tpm2.TPMAlgRSASSA,
+				Details: tpm2.NewTPMUAsymScheme(tpm2.TPMAlgRSASSA, &tpm2.TPMSSigSchemeRSASSA{
+					HashAlg: tpm2.TPMAlgSHA256,
+				}),
+			},
+			KeyBits: 2048,
+		}),
+		Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgRSA, &tpm2.TPM2BPublicKeyRSA{Buffer: key.N.Bytes()}),
+	}))
+}
+
+// --- AK rebind must be rejected before any key material is written ---
+
+func TestPostImaging_RejectsAKRebindBeforeKeyVersionCreation(t *testing.T) {
+	agent := &Agent{ID: uuid.New(), Hostname: "h1"}
+	vol := &Volume{ID: uuid.New(), AgentID: agent.ID, UUID: "v1"}
+	var createdKeyVersion, storedMetadata bool
+
+	s := &server{
+		db: &mockDB{
+			upsertAgent:           func(_ context.Context, _, _, _ string, _ json.RawMessage) (*Agent, error) { return agent, nil },
+			getVolumeByDevicePath: func(_ context.Context, _ uuid.UUID, _ string) (*Volume, error) { return vol, nil },
+			getLatestKeyVersion: func(_ context.Context, _ uuid.UUID) (*KeyVersion, error) {
+				return &KeyVersion{Version: 1}, nil
+			},
+			getTPMEnrollment: func(_ context.Context, _ uuid.UUID) (*TPMEnrollment, error) {
+				return &TPMEnrollment{AKPublic: []byte("original-ak")}, nil
+			},
+			createKeyVersion: func(_ context.Context, _ uuid.UUID, version int, _, _ string) (*KeyVersion, error) {
+				createdKeyVersion = true
+				return &KeyVersion{Version: version}, nil
+			},
+			createTPMEnrollment: func(_ context.Context, _ uuid.UUID, _, _, _, _ []byte) (*TPMEnrollment, error) {
+				return nil, ErrAKRebind
+			},
+		},
+		vaultService: &mockKeyStore{
+			wrapKey: func(_ context.Context, _ []byte) (*EncryptResponse, error) {
+				return &EncryptResponse{Ciphertext: "c", KeyVersion: 1}, nil
+			},
+			storeKeyMetadata: func(_ context.Context, _ string, _ map[string]interface{}) error {
+				storedMetadata = true
+				return nil
+			},
+		},
+	}
+
+	_, err := s.PostImaging(context.Background(), &api.PostImagingRequest{
+		Hostname:       "h1",
+		DevicePath:     "/dev/sda2",
+		NewRecoveryKey: []byte("k"),
+		TpmEnrollment:  &api.TPMEnrollment{AkPublic: newAKPublic(t)},
+	})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Errorf("code: got %v want PermissionDenied", status.Code(err))
+	}
+	if createdKeyVersion {
+		t.Error("CreateKeyVersion was called for a rejected AK rebind")
+	}
+	if storedMetadata {
+		t.Error("StoreKeyMetadata was called for a rejected AK rebind")
+	}
+}
+
+func TestPostImaging_ProductionRequiresTPMEnrollment(t *testing.T) {
+	agent := &Agent{ID: uuid.New(), Hostname: "h1"}
+	vol := &Volume{ID: uuid.New(), AgentID: agent.ID, UUID: "v1"}
+
+	s := &server{
+		requireAuth:            true,
+		requireEnrollmentToken: true,
+		enforcePCRValues:       true,
+		db: &mockDB{
+			upsertAgent:           func(_ context.Context, _, _, _ string, _ json.RawMessage) (*Agent, error) { return agent, nil },
+			getVolumeByDevicePath: func(_ context.Context, _ uuid.UUID, _ string) (*Volume, error) { return nil, nil },
+			upsertVolume:          func(_ context.Context, _ uuid.UUID, _, _ string) (*Volume, error) { return vol, nil },
+			createKeyVersion: func(_ context.Context, _ uuid.UUID, version int, _, _ string) (*KeyVersion, error) {
+				return &KeyVersion{Version: version}, nil
+			},
+		},
+		vaultService: &mockKeyStore{
+			wrapKey: func(_ context.Context, _ []byte) (*EncryptResponse, error) {
+				return &EncryptResponse{Ciphertext: "c", KeyVersion: 1}, nil
+			},
+			storeKeyMetadata: func(_ context.Context, _ string, _ map[string]interface{}) error { return nil },
+		},
+	}
+
+	ctx := metadata.NewIncomingContext(ctxWithCN("h1"), metadata.Pairs(enrollmentTokenMDKey, "token"))
+	_, err := s.PostImaging(ctx, &api.PostImagingRequest{
+		Hostname:       "h1",
+		DevicePath:     "/dev/sda2",
+		NewRecoveryKey: []byte("k"),
+		TpmEnrollment:  nil,
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("code: got %v want InvalidArgument", status.Code(err))
+	}
+}
+
+func TestPCRPinning_RejectsEmptyPinnedMap(t *testing.T) {
+	match, err := pcrsMatchPinned([]byte("{}"), []*api.PCRValue{{Index: 0, Digest: make([]byte, 32)}})
+	if match && err == nil {
+		t.Error("pcrsMatchPinned: empty pinned map matched arbitrary PCRs")
+	}
+	if _, err := pcrsToPinned(nil); err == nil {
+		t.Error("pcrsToPinned(nil): expected error, got nil")
+	}
+}
+
+func TestAttest_DisabledInProduction(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Attest panicked instead of returning Unimplemented: %v", r)
+		}
+	}()
+
+	s := &server{requireAuth: true}
+	_, err := s.Attest(ctxWithCN("host-a"), &api.AttestationRequest{RoleId: "r", SecretId: "s"})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("code: got %v want Unimplemented", status.Code(err))
+	}
+}
+
+func TestConfigValidate_ProductionRejectsSSLModeDisable(t *testing.T) {
+	cfg := ServerConfig{
+		Production:       true,
+		DatabaseURL:      "postgres://u:p@db/rootseal?sslmode=disable",
+		TLS:              &TLSConfig{ClientAuth: true, CAFile: "ca.crt"},
+		RequiredPCRs:     "0,7",
+		EnforcePCRValues: true,
+		VaultRoleID:      "r",
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected production with sslmode=disable to be rejected")
+	}
+}
+
+func TestGetNonce_NoVolumeEnumeration(t *testing.T) {
+	s := &server{
+		requireAuth: true,
+		db: &mockDB{
+			getVolumeByUUID: func(_ context.Context, _ string) (*Volume, error) {
+				return nil, errors.New("volume not found")
+			},
+		},
+	}
+	_, err := s.GetNonce(ctxWithCN("host-a"), &api.NonceRequest{VolumeUuid: "nonexistent"})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("code: got %v want PermissionDenied", status.Code(err))
 	}
 }

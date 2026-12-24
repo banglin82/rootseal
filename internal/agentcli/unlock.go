@@ -113,9 +113,12 @@ func HandleUnlock(args []string) error {
 	log.Printf("Retrieved key (version %d)", resp.GetKeyVersion())
 
 	recoveryKey := resp.GetWrappedKey()
+	defer SecureZero(recoveryKey)
 
 	if *keyOnly {
-		_, _ = os.Stdout.Write(recoveryKey)
+		if _, err := os.Stdout.Write(recoveryKey); err != nil {
+			return fmt.Errorf("failed to write key: %w", err)
+		}
 		return nil
 	}
 

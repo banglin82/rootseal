@@ -5,10 +5,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"time"
 
 	"rootseal/internal/kms"
 )
@@ -37,7 +38,10 @@ func NewProvider(cfg *kms.Config) (kms.Provider, error) {
 		endpoint: cfg.Fortanix.Endpoint,
 		apiKey:   cfg.Fortanix.APIKey,
 		keyID:    cfg.Fortanix.KeyID,
-		client:   &http.Client{},
+		client: &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}},
+		},
 	}, nil
 }
 
@@ -107,8 +111,7 @@ func (p *Provider) WrapKey(ctx context.Context, plaintext []byte) (*kms.WrapResu
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("fortanix encrypt failed with status %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("fortanix encrypt failed with status %d", resp.StatusCode)
 	}
 
 	var encResp encryptResponse
@@ -148,8 +151,9 @@ func (p *Provider) UnwrapKey(ctx context.Context, wrapped *kms.WrappedKey) ([]by
 
 	// Split combined ciphertext
 	data := wrapped.Ciphertext
-	if len(data) < ivLen+tagLen {
-		return nil, fmt.Errorf("ciphertext too short")
+	// Compared by subtraction so that huge lengths cannot overflow.
+	if ivLen < 0 || tagLen < 0 || ivLen > len(data) || tagLen > len(data)-ivLen {
+		return nil, fmt.Errorf("invalid iv_len/tag_len for ciphertext")
 	}
 
 	iv := data[:ivLen]
@@ -185,8 +189,7 @@ func (p *Provider) UnwrapKey(ctx context.Context, wrapped *kms.WrappedKey) ([]by
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("fortanix decrypt failed with status %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("fortanix decrypt failed with status %d", resp.StatusCode)
 	}
 
 	var decResp decryptResponse

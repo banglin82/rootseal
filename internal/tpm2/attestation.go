@@ -3,6 +3,7 @@ package tpm2
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 
 	"github.com/google/go-tpm/tpm2"
@@ -309,17 +310,18 @@ func UnmarshalAKBlob(blob []byte) (*AKBlob, error) {
 		return nil, fmt.Errorf("blob too short")
 	}
 
-	privLen := int(blob[0])<<24 | int(blob[1])<<16 | int(blob[2])<<8 | int(blob[3])
-	if len(blob) < 4+privLen {
+	privLen := binary.BigEndian.Uint32(blob[:4])
+	if uint64(privLen) > uint64(len(blob)-4) {
 		return nil, fmt.Errorf("blob too short for private key")
 	}
+	privEnd := 4 + int(privLen)
 
-	priv, err := tpm2.Unmarshal[tpm2.TPM2BPrivate](blob[4 : 4+privLen])
+	priv, err := tpm2.Unmarshal[tpm2.TPM2BPrivate](blob[4:privEnd])
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal private: %w", err)
 	}
 
-	pub, err := tpm2.Unmarshal[tpm2.TPM2BPublic](blob[4+privLen:])
+	pub, err := tpm2.Unmarshal[tpm2.TPM2BPublic](blob[privEnd:])
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal public: %w", err)
 	}

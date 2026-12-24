@@ -56,14 +56,18 @@ while true; do
         echo "rootseal-askpass: Attempting NBDE unlock for ${d} (UUID=${uuid})" >&2
 
         # Use unlock command to fetch key from server (key is now printable base64)
-        if pt="$(/usr/local/bin/rootseal unlock --device="${d}" --key-only 2>/dev/null)"; then
+        tpm_args=""
+        [ -f /etc/rootseal/ak.blob ] && tpm_args="--tpm"
+        if pt="$(/usr/bin/rootseal unlock --device="${d}" --key-only ${tpm_args} 2>/dev/null)"; then
             if [ -n "${pt}" ]; then
                 # Reply to systemd with the passphrase
                 if printf '%s' "${pt}" | /usr/lib/systemd/systemd-reply-password 1 "${s}"; then
                     echo "rootseal-askpass: Unlocked ${d} (UUID=${uuid}) successfully via NBDE" >&2
+                    unset pt
                     tried_devices="${tried_devices} ${d}:success"
                     continue
                 else
+                    unset pt
                     echo "rootseal-askpass: Failed to reply with passphrase for ${d}" >&2
                 fi
             fi

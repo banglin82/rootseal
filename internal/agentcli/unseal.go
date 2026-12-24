@@ -63,7 +63,9 @@ func HandleUnseal(args []string) error {
 		// Output the raw key bytes only, for piping directly into cryptsetup's
 		// stdin. The key is never rendered to a terminal or formatted into a
 		// log line.
-		_, _ = os.Stdout.Write(key)
+		if _, err := os.Stdout.Write(key); err != nil {
+			return fmt.Errorf("failed to write key: %w", err)
+		}
 	} else {
 		// Never print the unsealed key. Report success only; use --key-only to
 		// pipe the raw key to cryptsetup.

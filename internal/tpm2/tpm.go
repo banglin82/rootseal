@@ -2,37 +2,13 @@
 package tpm2
 
 import (
+	"bytes"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
-	"github.com/google/go-tpm/tpm2/transport/linuxtpm"
 )
-
-// OpenTPM opens a connection to the TPM device
-func OpenTPM() (transport.TPMCloser, error) {
-	// Try /dev/tpmrm0 first (resource manager), then /dev/tpm0
-	paths := []string{"/dev/tpmrm0", "/dev/tpm0"}
-
-	var lastErr error
-	for _, path := range paths {
-		if _, err := os.Stat(path); err != nil {
-			lastErr = err
-			continue
-		}
-
-		t, err := linuxtpm.Open(path)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		return t, nil
-	}
-
-	return nil, fmt.Errorf("failed to open TPM: %w", lastErr)
-}
 
 // CreatePrimary creates a primary key under the owner hierarchy
 func CreatePrimary(t transport.TPM) (*tpm2.CreatePrimaryResponse, error) {
@@ -55,35 +31,63 @@ func FlushContext(t transport.TPM, handle tpm2.TPMHandle) error {
 
 // ReadPCRs reads the specified PCR values
 func ReadPCRs(t transport.TPM, pcrs []int) (map[int][]byte, error) {
-	pcrSelector, err := createPCRSelector(pcrs)
+	remaining, err := createPCRSelector(pcrs)
 	if err != nil {
 		return nil, err
 	}
 
-	pcrRead := tpm2.PCRRead{
-		PCRSelectionIn: tpm2.TPMLPCRSelection{
-			PCRSelections: []tpm2.TPMSPCRSelection{
-				{
-					Hash:      tpm2.TPMAlgSHA256,
-					PCRSelect: pcrSelector,
+	// A TPM returns at most 8 digests per PCR_Read, so keep asking for the
+	// PCRs that are still unread.
+	result := make(map[int][]byte)
+	for len(selectedPCRs(remaining)) > 0 {
+		pcrRead := tpm2.PCRRead{
+			PCRSelectionIn: tpm2.TPMLPCRSelection{
+				PCRSelections: []tpm2.TPMSPCRSelection{
+					{
+						Hash:      tpm2.TPMAlgSHA256,
+						PCRSelect: bytes.Clone(remaining),
+					},
 				},
 			},
-		},
-	}
+		}
 
-	resp, err := pcrRead.Execute(t)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read PCRs: %w", err)
-	}
+		resp, err := pcrRead.Execute(t)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read PCRs: %w", err)
+		}
 
-	result := make(map[int][]byte)
-	for i, digest := range resp.PCRValues.Digests {
-		if i < len(pcrs) {
-			result[pcrs[i]] = digest.Buffer
+		digests := resp.PCRValues.Digests
+		read := 0
+		for _, sel := range resp.PCRSelectionOut.PCRSelections {
+			for _, n := range selectedPCRs(sel.PCRSelect) {
+				if sel.Hash != tpm2.TPMAlgSHA256 || read >= len(digests) ||
+					n>>3 >= len(remaining) || remaining[n>>3]&(1<<(n&0x7)) == 0 {
+					return nil, fmt.Errorf("unexpected PCR_Read response")
+				}
+				result[n] = digests[read].Buffer
+				remaining[n>>3] &^= 1 << (n & 0x7)
+				read++
+			}
+		}
+		if read == 0 {
+			return nil, fmt.Errorf("TPM returned no values for requested PCRs %v", selectedPCRs(remaining))
 		}
 	}
 
 	return result, nil
+}
+
+// selectedPCRs returns the PCR indices set in a selection bitmap, ascending.
+func selectedPCRs(mask []byte) []int {
+	var pcrs []int
+	for i, b := range mask {
+		for j := 0; j < 8; j++ {
+			if b&(1<<j) != 0 {
+				pcrs = append(pcrs, i*8+j)
+			}
+		}
+	}
+	return pcrs
 }
 
 // createPCRSelector creates a PCR selection bitmap for the given PCR indices
@@ -92,10 +96,10 @@ func createPCRSelector(pcrs []int) ([]byte, error) {
 	mask := make([]byte, sizeOfPCRSelect)
 
 	for _, n := range pcrs {
-		if n >= 8*sizeOfPCRSelect {
+		if n < 0 || n >= 8*sizeOfPCRSelect {
 			return nil, fmt.Errorf("PCR index %d is out of range", n)
 		}
-		mask[n>>3] |= 1 << (n & 0x7) // #nosec G602 -- n < 8*sizeOfPCRSelect (24) is checked above, so n>>3 < 3
+		mask[n>>3] |= 1 << (n & 0x7) // #nosec G602 -- 0 <= n < 8*sizeOfPCRSelect (24) is checked above, so n>>3 < 3
 	}
 
 	return mask, nil
