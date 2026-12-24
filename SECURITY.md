@@ -17,7 +17,12 @@ start:
 - mTLS with client-certificate verification (`TLS_CLIENT_AUTH=true`, `TLS_CA_FILE` set)
 - A non-empty PCR policy (`TPM_REQUIRED_PCRS`)
 - PCR value enforcement (forced on; per-volume PCRs are pinned trust-on-first-use)
-- Vault authentication (`VAULT_ROLE_ID`/`VAULT_SECRET_ID` preferred, or `VAULT_TOKEN`)
+- Vault AppRole authentication (`VAULT_ROLE_ID` and `VAULT_SECRET_ID`); a static
+  `VAULT_TOKEN` is rejected
+- A `DATABASE_URL` with `sslmode=verify-ca` or `sslmode=verify-full`
+- `https://` Vault and KMS endpoints
+- EK certificate verification (`EK_CERT_CA_FILE` set and `EK_VERIFY_STRICT`,
+  which defaults to `true` in production)
 - The unattested `GetKey` path disabled
 - gRPC reflection disabled (`ROOTSEAL_DEBUG` unset)
 
@@ -33,7 +38,7 @@ start:
 | `TPM_REQUIRED_PCRS` | — | Comma-separated PCR indices required in quotes (e.g. `0,2,4,7`). |
 | `TPM_ENFORCE_PCR_VALUES` | `false` | Pin/enforce PCR values per volume (forced on in production). |
 | `EK_CERT_CA_FILE` | — | TPM manufacturer CA bundle used to verify EK certificates. |
-| `EK_VERIFY_STRICT` | `false` | Reject enrollments lacking a verifiable EK certificate. |
+| `EK_VERIFY_STRICT` | `true` in production, else `false` | Reject enrollments lacking a verifiable EK certificate. |
 | `TLS_CLIENT_AUTH` | `true` | Require client certificates (mTLS). |
 
 ## Identity and authorization
@@ -70,8 +75,9 @@ rootseal-controlplane mint-enrollment-token -cn host01.example.com -ttl 15m
   `TPM_GENERATED_VALUE` magic is checked.
 - The AK object attributes are validated (FixedTPM, FixedParent, Restricted,
   Sign, not Decrypt) so software keys cannot masquerade as TPM-resident AKs.
-- When `EK_CERT_CA_FILE` is set, the EK certificate chain is verified to a trusted
-  manufacturer CA; `EK_VERIFY_STRICT=true` requires it.
+- The EK certificate chain is verified to a trusted manufacturer CA
+  (`EK_CERT_CA_FILE`, including any intermediates). Production requires this and
+  `EK_VERIFY_STRICT`, so a TPM without a provisioned EK certificate cannot enroll.
 - PCR values are pinned per volume on first successful attestation and enforced
   thereafter (trust-on-first-use).
 
@@ -99,6 +105,19 @@ A revoked host is refused at key release even with a valid certificate.
 - `rootseal unseal --key-only` writes raw key bytes to stdout for piping into
   `cryptsetup` stdin; without `--key-only` the key is never rendered. Key memory
   is wiped after use.
+
+## Verifying releases
+
+`checksums.txt` is signed keylessly with Sigstore Cosign by the release
+workflow:
+
+```sh
+cosign verify-blob checksums.txt \
+  --signature checksums.txt.sig --certificate checksums.txt.pem \
+  --certificate-identity-regexp '^https://github.com/banglin82/rootseal/.github/workflows/build.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha512sum --ignore-missing -c checksums.txt
+```
 
 ## Documented residual risks
 

@@ -7,8 +7,10 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/google/go-tpm/tpm2"
 
@@ -16,6 +18,8 @@ import (
 )
 
 const minAKKeyBits = 2048
+
+var oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
 
 // Verifier handles TPM attestation verification on the server side
 type Verifier struct{}
@@ -227,8 +231,13 @@ func (v *Verifier) VerifyEKCertificate(ekCert []byte, trustedRoots *x509.CertPoo
 		return nil
 	}
 
+	// TCG EK certificates mark subjectAltName (a directoryName naming the TPM)
+	// critical, which crypto/x509 does not process, and carry the EK extended
+	// key usage rather than serverAuth.
+	cert.UnhandledCriticalExtensions = slices.DeleteFunc(cert.UnhandledCriticalExtensions, oidSubjectAltName.Equal)
 	opts := x509.VerifyOptions{
-		Roots: trustedRoots,
+		Roots:     trustedRoots,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
 
 	if _, err := cert.Verify(opts); err != nil {

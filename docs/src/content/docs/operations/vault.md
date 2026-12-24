@@ -11,8 +11,8 @@ engine and stored wrapped in Postgres — never in plaintext at rest.
 
 - The server authenticates with a **short-lived AppRole token** (`token_ttl=1h`,
   auto-renewed) rather than a long-lived static token.
-- `VAULT_ROLE_ID` + `VAULT_SECRET_ID` are preferred. `VAULT_TOKEN` is supported
-  for dev only. The server refuses to start without one of these.
+- Production requires `VAULT_ROLE_ID` + `VAULT_SECRET_ID`. `VAULT_TOKEN` is
+  supported for dev only.
 
 ## Least-privilege policy
 

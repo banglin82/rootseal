@@ -36,21 +36,27 @@ build-fips:
 
 # ── Release snapshot (local GoReleaser build, publishes nothing) ──────────────
 release-snapshot:
-	goreleaser release --snapshot --clean
+	goreleaser release --snapshot --clean --skip=sign
 
 # ── Vendor ────────────────────────────────────────────────────────────────────
 vendor:
 	go mod tidy
 	go mod vendor
 
+# Package only committed files plus vendor/, so that untracked or ignored files
+# (certs/*.key, .env) can never end up in a source tarball.
+define stage-source
+	@set -e; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
+	git archive --format=tar --prefix=$(NAME)-$(VERSION)/ -o "$$stage/source.tar" HEAD; \
+	tar -xf "$$stage/source.tar" -C "$$stage"; \
+	cp -R vendor "$$stage/$(NAME)-$(VERSION)/"; \
+	tar -czf $(RPMBUILD_DIR)/SOURCES/$(NAME)-$(VERSION).tar.gz -C "$$stage" $(NAME)-$(VERSION)
+endef
+
 # ── RPM ───────────────────────────────────────────────────────────────────────
 rpm: vendor
 	rpmdev-setuptree
-	tar --transform 's,^,$(NAME)-$(VERSION)/,' \
-	    --exclude='.git' \
-	    --exclude='bin' \
-	    --exclude='$(NAME)-$(VERSION)' \
-	    -czf $(RPMBUILD_DIR)/SOURCES/$(NAME)-$(VERSION).tar.gz .
+	$(stage-source)
 	cp packaging/rootseal.spec $(RPMBUILD_DIR)/SPECS/rootseal.spec
 	rpmbuild -ba \
 	    --define "_topdir $(RPMBUILD_DIR)" \
@@ -61,10 +67,7 @@ rpm: vendor
 
 rpm-fips: vendor
 	rpmdev-setuptree
-	tar --transform 's,^,$(NAME)-$(VERSION)/,' \
-	    --exclude='.git' \
-	    --exclude='bin' \
-	    -czf $(RPMBUILD_DIR)/SOURCES/$(NAME)-$(VERSION).tar.gz .
+	$(stage-source)
 	cp packaging/rootseal.spec $(RPMBUILD_DIR)/SPECS/rootseal.spec
 	rpmbuild -ba \
 	    --define "_topdir $(RPMBUILD_DIR)" \
@@ -76,10 +79,7 @@ rpm-fips: vendor
 
 srpm: vendor
 	rpmdev-setuptree
-	tar --transform 's,^,$(NAME)-$(VERSION)/,' \
-	    --exclude='.git' \
-	    --exclude='bin' \
-	    -czf $(RPMBUILD_DIR)/SOURCES/$(NAME)-$(VERSION).tar.gz .
+	$(stage-source)
 	cp packaging/rootseal.spec $(RPMBUILD_DIR)/SPECS/rootseal.spec
 	rpmbuild -bs \
 	    --define "_topdir $(RPMBUILD_DIR)" \

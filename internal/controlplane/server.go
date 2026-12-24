@@ -12,7 +12,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -396,8 +395,11 @@ func (cfg ServerConfig) Validate() error {
 		if !cfg.EnforcePCRValues {
 			return fmt.Errorf("production mode requires PCR value enforcement (TPM_ENFORCE_PCR_VALUES)")
 		}
-		if cfg.VaultRoleID == "" && cfg.VaultToken == "" {
-			return fmt.Errorf("production mode requires Vault authentication")
+		if cfg.VaultToken != "" {
+			return fmt.Errorf("production mode rejects static VAULT_TOKEN (dev only); use AppRole")
+		}
+		if cfg.VaultRoleID == "" || cfg.VaultSecretID == "" {
+			return fmt.Errorf("production mode requires Vault AppRole (VAULT_ROLE_ID and VAULT_SECRET_ID)")
 		}
 		if cfg.AllowUnattestedGetKey {
 			return fmt.Errorf("production mode forbids the unattested GetKey path")
@@ -405,8 +407,17 @@ func (cfg ServerConfig) Validate() error {
 		if cfg.Debug {
 			return fmt.Errorf("production mode forbids debug gRPC reflection")
 		}
-		if strings.Contains(strings.ToLower(cfg.DatabaseURL), "sslmode=disable") {
-			return fmt.Errorf("production mode requires TLS for database connections (remove sslmode=disable)")
+		if err := ValidateDatabaseDSN(cfg.DatabaseURL); err != nil {
+			return fmt.Errorf("production mode: %w", err)
+		}
+		if err := ValidateEndpointTLS("VAULT_ADDR", cfg.VaultAddr); err != nil {
+			return fmt.Errorf("production mode: %w", err)
+		}
+		if err := validateKMSEndpoints(cfg.KMSConfig); err != nil {
+			return fmt.Errorf("production mode: %w", err)
+		}
+		if !cfg.EKVerifyStrict || cfg.EKCertCAFile == "" {
+			return fmt.Errorf("production mode requires EK certificate verification (EK_CERT_CA_FILE and EK_VERIFY_STRICT)")
 		}
 		return nil
 	}
@@ -719,6 +730,8 @@ func (s *server) validateTPMEnrollment(tpmEnroll *api.TPMEnrollment) error {
 				return status.Error(codes.Unauthenticated, "EK certificate verification failed")
 			}
 			slog.Warn("EK verification non-strict: accepting enrollment despite invalid EK cert")
+		} else if s.ekTrustStore == nil {
+			slog.Warn("EK certificate verification skipped: no trust store configured")
 		} else {
 			slog.Info("EK certificate verified")
 		}

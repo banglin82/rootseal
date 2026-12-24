@@ -33,12 +33,13 @@ TPM-resident AK:
 - `Restricted` + `Sign` (it can only sign TPM-generated data),
 - **not** `Decrypt`.
 
-## EK certificate (optional but recommended)
+## EK certificate (required in production)
 
 When `EK_CERT_CA_FILE` is set, the EK certificate chain is verified against a
 trusted TPM **manufacturer CA** bundle, tying the AK to genuine TPM hardware.
-Set `EK_VERIFY_STRICT=true` to reject any enrollment that lacks a verifiable EK
-certificate.
+Production requires `EK_CERT_CA_FILE` and `EK_VERIFY_STRICT`, which rejects any
+enrollment that lacks a verifiable EK certificate. The agent reads the
+certificate from the TPM's standard NV indices.
 
 ## PCR policy
 

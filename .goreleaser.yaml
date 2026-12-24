@@ -176,5 +176,18 @@ git:
 snapshot:
   version_template: "{{ incpatch .Version }}-next"
 
+# Keyless Sigstore signature over the checksums, which cover every artifact.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sig"
+    certificate: "${artifact}.pem"
+    args:
+      - sign-blob
+      - --yes
+      - --output-signature=${signature}
+      - --output-certificate=${certificate}
+      - ${artifact}
+
 changelog:
   sort: asc
