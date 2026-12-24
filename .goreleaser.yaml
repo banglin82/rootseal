@@ -1,10 +1,4 @@
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
-#
-# Releases are cut from rel-* tags (e.g. rel-0.1.0). GoReleaser OSS cannot
-# publish to a non-semver tag (that needs Pro's monorepo.tag_prefix), so it only
-# builds here: CI passes the tag without "rel-" as GORELEASER_CURRENT_TAG and
-# publishes the archives, checksums and RPMs to the real rel-* tag itself. See
-# the release job in .github/workflows/build.yml.
 version: 2
 
 project_name: rootseal
@@ -56,16 +50,125 @@ archives:
     name_template: "{{ .ProjectName }}-fips_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files: [LICENSE, README.md, SECURITY.md]
 
+nfpms:
+  - &nfpm
+    id: rootseal
+    package_name: rootseal
+    ids: [rootseal]
+    formats: [rpm]
+    file_name_template: "{{ .ConventionalFileName }}"
+    homepage: https://github.com/banglin82/rootseal
+    maintainer: Bryce Anglin <bryce.m.anglin@protonmail.com>
+    license: Apache-2.0
+    vendor: rootseal
+    bindir: /usr/bin
+    release: "1"
+    description: Network-Bound Disk Encryption (NBDE) agent for LUKS2 volumes with TPM 2.0 attestation and dracut initramfs integration.
+    dependencies: [cryptsetup, dracut]
+    contents:
+      - &unit_agent
+        src: deploy/systemd/rootseal-agent.service
+        dst: /usr/lib/systemd/system/rootseal-agent.service
+        file_info: { mode: 0644 }
+      - &unit_postimaging
+        src: deploy/systemd/rootseal-postimaging.service
+        dst: /usr/lib/systemd/system/rootseal-postimaging.service
+        file_info: { mode: 0644 }
+      - &unit_postimaging_template
+        src: deploy/systemd/rootseal-postimaging@.service
+        dst: /usr/lib/systemd/system/rootseal-postimaging@.service
+        file_info: { mode: 0644 }
+      - &dracut_setup
+        src: deploy/dracut/90rootseal/module-setup.sh
+        dst: /usr/lib/dracut/modules.d/90rootseal/module-setup.sh
+        file_info: { mode: 0755 }
+      - &dracut_askpass
+        src: deploy/dracut/90rootseal/rootseal-askpass
+        dst: /usr/lib/dracut/modules.d/90rootseal/rootseal-askpass
+        file_info: { mode: 0755 }
+      - &dracut_askpass_path
+        src: deploy/dracut/90rootseal/rootseal-askpass.path
+        dst: /usr/lib/dracut/modules.d/90rootseal/rootseal-askpass.path
+        file_info: { mode: 0644 }
+      - &dracut_askpass_service
+        src: deploy/dracut/90rootseal/rootseal-askpass.service
+        dst: /usr/lib/dracut/modules.d/90rootseal/rootseal-askpass.service
+        file_info: { mode: 0644 }
+      - &dracut_hook
+        src: deploy/dracut/90rootseal/rootseal-hook.sh
+        dst: /usr/lib/dracut/modules.d/90rootseal/rootseal-hook.sh
+        file_info: { mode: 0755 }
+      - &config_dir
+        dst: /etc/rootseal
+        type: dir
+        file_info: { mode: 0750 }
+      - src: LICENSE
+        dst: /usr/share/licenses/rootseal/LICENSE
+        file_info: { mode: 0644 }
+    scripts: &agent_scripts
+      postinstall: packaging/scripts/postinstall.sh
+      preremove: packaging/scripts/preremove.sh
+      postremove: packaging/scripts/postremove.sh
+
+  - <<: *nfpm
+    id: rootseal-controlplane
+    package_name: rootseal-controlplane
+    ids: [rootseal-controlplane]
+    description: rootseal control plane gRPC server backed by HashiCorp Vault and PostgreSQL.
+    # nfpm relations are not templated, so these cannot pin the version.
+    dependencies: [rootseal]
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/rootseal-controlplane/LICENSE
+        file_info: { mode: 0644 }
+    scripts: {}
+
+  - <<: *nfpm
+    id: rootseal-fips
+    package_name: rootseal-fips
+    ids: [rootseal-fips]
+    description: FIPS 140-3 build of the rootseal agent (GOFIPS140=latest, native Go Cryptographic Module).
+    provides: [rootseal]
+    conflicts: [rootseal]
+    contents:
+      - *unit_agent
+      - *unit_postimaging
+      - *unit_postimaging_template
+      - *dracut_setup
+      - *dracut_askpass
+      - *dracut_askpass_path
+      - *dracut_askpass_service
+      - *dracut_hook
+      - *config_dir
+      - src: LICENSE
+        dst: /usr/share/licenses/rootseal-fips/LICENSE
+        file_info: { mode: 0644 }
+    scripts: *agent_scripts
+
+  - <<: *nfpm
+    id: rootseal-controlplane-fips
+    package_name: rootseal-controlplane-fips
+    ids: [rootseal-controlplane-fips]
+    description: FIPS 140-3 build of the rootseal control plane server (GOFIPS140=latest, native Go Cryptographic Module).
+    dependencies: []
+    provides: [rootseal-controlplane]
+    conflicts: [rootseal-controlplane]
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/rootseal-controlplane-fips/LICENSE
+        file_info: { mode: 0644 }
+    scripts: {}
+
 checksum:
   name_template: checksums.txt
   algorithm: sha512
 
+git:
+  # Tags from the earlier rel-* scheme are not semver.
+  ignore_tags: ["rel-*"]
+
 snapshot:
-  version_template: "0.0.0-snapshot-{{ .ShortCommit }}"
+  version_template: "{{ incpatch .Version }}-next"
 
-# Release notes are generated by GitHub when CI publishes the rel-* release.
 changelog:
-  disable: true
-
-release:
-  disable: true
+  sort: asc
