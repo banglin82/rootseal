@@ -92,6 +92,8 @@ go build -v \
 %if %{with fips_build}
 install -D -m 0755 bin/rootseal              %{buildroot}%{_bindir}/rootseal-fips
 install -D -m 0755 bin/rootseal-controlplane %{buildroot}%{_bindir}/rootseal-controlplane-fips
+ln -s rootseal-fips              %{buildroot}%{_bindir}/rootseal
+ln -s rootseal-controlplane-fips %{buildroot}%{_bindir}/rootseal-controlplane
 %else
 install -D -m 0755 bin/rootseal              %{buildroot}%{_bindir}/rootseal
 install -D -m 0755 bin/rootseal-controlplane %{buildroot}%{_bindir}/rootseal-controlplane
@@ -149,6 +151,7 @@ install -d -m 0750 %{buildroot}%{_sysconfdir}/rootseal
 %if %{with fips_build}
 %files fips
 %license LICENSE
+%{_bindir}/rootseal
 %{_bindir}/rootseal-fips
 %{_unitdir}/rootseal-agent.service
 %{_unitdir}/rootseal-postimaging.service
@@ -157,6 +160,7 @@ install -d -m 0750 %{buildroot}%{_sysconfdir}/rootseal
 %dir %attr(0750,root,root) %{_sysconfdir}/rootseal
 
 %files controlplane-fips
+%{_bindir}/rootseal-controlplane
 %{_bindir}/rootseal-controlplane-fips
 %endif
 

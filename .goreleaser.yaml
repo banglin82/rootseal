@@ -140,6 +140,9 @@ nfpms:
       - *dracut_askpass_service
       - *dracut_hook
       - *config_dir
+      - src: /usr/bin/rootseal-fips
+        dst: /usr/bin/rootseal
+        type: symlink
       - src: LICENSE
         dst: /usr/share/licenses/rootseal-fips/LICENSE
         file_info: { mode: 0644 }
@@ -154,6 +157,9 @@ nfpms:
     provides: [rootseal-controlplane]
     conflicts: [rootseal-controlplane]
     contents:
+      - src: /usr/bin/rootseal-controlplane-fips
+        dst: /usr/bin/rootseal-controlplane
+        type: symlink
       - src: LICENSE
         dst: /usr/share/licenses/rootseal-controlplane-fips/LICENSE
         file_info: { mode: 0644 }
