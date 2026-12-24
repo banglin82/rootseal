@@ -3,10 +3,10 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
 // Project is published to GitHub Pages as a project site at
-// https://exonical.github.io/rootseal. `site` + `base` make Astro emit the
+// https://banglin82.github.io/rootseal. `site` + `base` make Astro emit the
 // correct absolute URLs and asset paths. Override via the SITE/BASE env vars
 // if the repo or owner is renamed.
-const site = process.env.SITE ?? 'https://exonical.github.io';
+const site = process.env.SITE ?? 'https://banglin82.github.io';
 const base = process.env.BASE ?? '/rootseal';
 
 // https://astro.build/config
@@ -22,7 +22,7 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/Exonical/rootseal',
+          href: 'https://github.com/banglin82/rootseal',
         },
       ],
       sidebar: [

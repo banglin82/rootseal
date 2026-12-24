@@ -5,7 +5,7 @@ description: The guarantees Rootseal enforces, its secure defaults, and document
 
 Rootseal handles highly sensitive key material and may run in early
 boot/initramfs. This page summarizes the enforced model; the authoritative
-source is [`SECURITY.md`](https://github.com/Exonical/rootseal/blob/main/SECURITY.md)
+source is [`SECURITY.md`](https://github.com/banglin82/rootseal/blob/main/SECURITY.md)
 in the repository.
 
 ## Secure by default

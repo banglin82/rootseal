@@ -10,7 +10,7 @@ proves its identity with a **TPM 2.0 attestation**, presents a valid **mTLS**
 client certificate bound to that volume, and the control plane unwraps the key
 through **HashiCorp Vault**.
 
-📖 **Documentation: https://exonical.github.io/rootseal**
+📖 **Documentation: https://banglin82.github.io/rootseal**
 
 ## Why
 
@@ -56,7 +56,7 @@ cd deploy/compose && docker compose up --build
 
 > The Compose stack sets `ROOTSEAL_PRODUCTION=false` and uses plaintext
 > credentials — for development only. See the
-> [Quick start](https://exonical.github.io/rootseal/quick-start/) docs.
+> [Quick start](https://banglin82.github.io/rootseal/quick-start/) docs.
 
 ## Build
 
@@ -69,13 +69,13 @@ go test ./...      # run the test suite
 
 RPM packages (including native Go FIPS 140-3 variants) are built from
 `packaging/rootseal.spec`; see
-[Installation](https://exonical.github.io/rootseal/operations/installation/).
+[Installation](https://banglin82.github.io/rootseal/operations/installation/).
 
 ## FIPS 140-3
 
 FIPS packages use **native Go FIPS 140-3** (`GOFIPS140=latest`, no
 cgo/BoringCrypto). Verify a binary with `go version -m <bin> | grep GOFIPS140`.
-See the [FIPS docs](https://exonical.github.io/rootseal/operations/fips/).
+See the [FIPS docs](https://banglin82.github.io/rootseal/operations/fips/).
 
 ## Documentation
 
