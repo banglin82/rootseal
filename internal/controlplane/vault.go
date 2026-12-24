@@ -5,21 +5,21 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 
-	"github.com/hashicorp/vault-client-go"
-	"github.com/hashicorp/vault-client-go/schema"
+	openbao "github.com/openbao/openbao/api/v2"
 )
 
 // VaultService handles Vault operations
 type VaultService struct {
-	client      *vault.Client
+	client      *openbao.Client
 	transitPath string
 	keyName     string
 	kvPath      string
 }
 
 // NewVaultService creates a new Vault service
-func NewVaultService(client *vault.Client, transitPath, keyName, kvPath string) *VaultService {
+func NewVaultService(client *openbao.Client, transitPath, keyName, kvPath string) *VaultService {
 	return &VaultService{
 		client:      client,
 		transitPath: transitPath,
@@ -39,13 +39,13 @@ func (v *VaultService) WrapKey(ctx context.Context, plaintext []byte) (*EncryptR
 	// Base64 encode the plaintext as required by Vault Transit
 	encoded := base64.StdEncoding.EncodeToString(plaintext)
 
-	req := schema.TransitEncryptRequest{
-		Plaintext: encoded,
-	}
-
-	resp, err := v.client.Secrets.TransitEncrypt(ctx, v.keyName, req, vault.WithMountPath(v.transitPath))
+	path := fmt.Sprintf("%s/encrypt/%s", strings.Trim(v.transitPath, "/"), v.keyName)
+	resp, err := v.client.Logical().WriteWithContext(ctx, path, map[string]any{"plaintext": encoded})
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt key with Vault Transit: %w", err)
+	}
+	if resp == nil || resp.Data == nil {
+		return nil, fmt.Errorf("empty response from Vault Transit encrypt")
 	}
 
 	ciphertext, ok := resp.Data["ciphertext"].(string)
@@ -66,13 +66,13 @@ func (v *VaultService) WrapKey(ctx context.Context, plaintext []byte) (*EncryptR
 
 // UnwrapKey decrypts a key using Vault Transit
 func (v *VaultService) UnwrapKey(ctx context.Context, ciphertext string) ([]byte, error) {
-	req := schema.TransitDecryptRequest{
-		Ciphertext: ciphertext,
-	}
-
-	resp, err := v.client.Secrets.TransitDecrypt(ctx, v.keyName, req, vault.WithMountPath(v.transitPath))
+	path := fmt.Sprintf("%s/decrypt/%s", strings.Trim(v.transitPath, "/"), v.keyName)
+	resp, err := v.client.Logical().WriteWithContext(ctx, path, map[string]any{"ciphertext": ciphertext})
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt key with Vault Transit: %w", err)
+	}
+	if resp == nil || resp.Data == nil {
+		return nil, fmt.Errorf("empty response from Vault Transit decrypt")
 	}
 
 	// Base64 decode the plaintext
@@ -91,11 +91,7 @@ func (v *VaultService) UnwrapKey(ctx context.Context, ciphertext string) ([]byte
 
 // StoreKeyMetadata stores key metadata in Vault KV
 func (v *VaultService) StoreKeyMetadata(ctx context.Context, path string, metadata map[string]interface{}) error {
-	req := schema.KvV2WriteRequest{
-		Data: metadata,
-	}
-
-	_, err := v.client.Secrets.KvV2Write(ctx, path, req, vault.WithMountPath(v.kvPath))
+	_, err := v.client.KVv2(v.kvPath).Put(ctx, path, metadata)
 	if err != nil {
 		return fmt.Errorf("failed to store key metadata in Vault KV: %w", err)
 	}
@@ -132,10 +128,13 @@ func parseKeyVersion(v interface{}) (int, error) {
 
 // GetKeyMetadata retrieves key metadata from Vault KV
 func (v *VaultService) GetKeyMetadata(ctx context.Context, path string) (map[string]interface{}, error) {
-	resp, err := v.client.Secrets.KvV2Read(ctx, path, vault.WithMountPath(v.kvPath))
+	secret, err := v.client.KVv2(v.kvPath).Get(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read key metadata from Vault KV: %w", err)
 	}
+	if secret == nil {
+		return nil, fmt.Errorf("empty response from Vault KV")
+	}
 
-	return resp.Data.Data, nil
+	return secret.Data, nil
 }

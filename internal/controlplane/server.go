@@ -21,8 +21,7 @@ import (
 	"rootseal/pkg/api"
 
 	"github.com/google/uuid"
-	"github.com/hashicorp/vault-client-go"
-	"github.com/hashicorp/vault-client-go/schema"
+	openbao "github.com/openbao/openbao/api/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health"
@@ -65,7 +64,7 @@ type QuoteVerifier interface {
 type server struct {
 	api.UnimplementedLuksManagerServer
 	api.UnimplementedAgentServiceServer
-	vaultClient    *vault.Client
+	vaultClient    *openbao.Client
 	vaultService   KeyStore
 	kmsProvider    kms.Provider
 	db             DBStore
@@ -95,10 +94,7 @@ func (s *server) Attest(ctx context.Context, in *api.AttestationRequest) (*api.A
 		return nil, status.Error(codes.Unimplemented, "Attest RPC is disabled")
 	}
 
-	_, err := s.vaultClient.Auth.AppRoleLogin(ctx, schema.AppRoleLoginRequest{
-		RoleId:   in.GetRoleId(),
-		SecretId: in.GetSecretId(),
-	})
+	_, err := appRoleLogin(ctx, s.vaultClient, in.GetRoleId(), in.GetSecretId())
 	if err != nil {
 		return nil, status.Errorf(codes.Unauthenticated, "vault AppRole login failed")
 	}
@@ -458,34 +454,27 @@ func NewServerWithConfig(cfg ServerConfig) error {
 	}
 
 	// Initialize Vault client
-	vaultClient, err := vault.New(
-		vault.WithAddress(cfg.VaultAddr),
-		vault.WithRequestTimeout(30*time.Second),
-	)
+	vaultCfg := openbao.DefaultConfig()
+	vaultCfg.Address = cfg.VaultAddr
+	vaultCfg.Timeout = 30 * time.Second
+	vaultClient, err := openbao.NewClient(vaultCfg)
 	if err != nil {
 		return fmt.Errorf("failed to initialize vault client: %w", err)
 	}
 
 	// Authenticate to Vault: prefer AppRole, fall back to static token
 	if cfg.VaultRoleID != "" {
-		resp, err := vaultClient.Auth.AppRoleLogin(context.Background(), schema.AppRoleLoginRequest{
-			RoleId:   cfg.VaultRoleID,
-			SecretId: cfg.VaultSecretID,
-		})
+		auth, err := appRoleLogin(context.Background(), vaultClient, cfg.VaultRoleID, cfg.VaultSecretID)
 		if err != nil {
 			return fmt.Errorf("vault AppRole login failed: %w", err)
 		}
-		if err := vaultClient.SetToken(resp.Auth.ClientToken); err != nil {
-			return fmt.Errorf("failed to set vault token from AppRole: %w", err)
-		}
+		vaultClient.SetToken(auth.ClientToken)
 		slog.Info("vault authenticated via AppRole")
 
 		// Renew the token periodically in the background
-		go renewVaultToken(vaultClient, cfg.VaultRoleID, cfg.VaultSecretID, resp.Auth.LeaseDuration)
+		go renewVaultToken(vaultClient, cfg.VaultRoleID, cfg.VaultSecretID, auth.LeaseDuration)
 	} else if cfg.VaultToken != "" {
-		if err := vaultClient.SetToken(cfg.VaultToken); err != nil {
-			return fmt.Errorf("failed to set vault token: %w", err)
-		}
+		vaultClient.SetToken(cfg.VaultToken)
 		slog.Warn("vault authenticated via static token (prefer VAULT_ROLE_ID/VAULT_SECRET_ID)")
 	} else {
 		return fmt.Errorf("vault auth required: set VAULT_ROLE_ID+VAULT_SECRET_ID or VAULT_TOKEN")
@@ -631,9 +620,24 @@ func NewServerWithConfig(cfg ServerConfig) error {
 	return s.Serve(lis)
 }
 
+// appRoleLogin authenticates with AppRole and returns the issued token.
+func appRoleLogin(ctx context.Context, client *openbao.Client, roleID, secretID string) (*openbao.SecretAuth, error) {
+	resp, err := client.Logical().WriteWithContext(ctx, "auth/approle/login", map[string]any{
+		"role_id":   roleID,
+		"secret_id": secretID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || resp.Auth == nil || resp.Auth.ClientToken == "" {
+		return nil, errors.New("AppRole login returned no client token")
+	}
+	return resp.Auth, nil
+}
+
 // renewVaultToken periodically renews the Vault token before it expires, and
 // logs in again with AppRole once it can no longer be renewed.
-func renewVaultToken(client *vault.Client, roleID, secretID string, leaseDurationSec int) {
+func renewVaultToken(client *openbao.Client, roleID, secretID string, leaseDurationSec int) {
 	// Renew at half the lease duration to avoid last-minute races
 	renewInterval := func(leaseSec int) time.Duration {
 		return max(time.Duration(leaseSec)*time.Second/2, 30*time.Second)
@@ -643,8 +647,8 @@ func renewVaultToken(client *vault.Client, roleID, secretID string, leaseDuratio
 	defer ticker.Stop()
 
 	for range ticker.C {
-		resp, err := client.Auth.TokenRenewSelf(context.Background(), schema.TokenRenewSelfRequest{})
-		if err == nil {
+		resp, err := client.Auth().Token().RenewSelfWithContext(context.Background(), 0)
+		if err == nil && resp != nil && resp.Auth != nil {
 			slog.Info("vault token renewed", "lease_duration", resp.Auth.LeaseDuration)
 			// The lease shrinks as the token approaches token_max_ttl.
 			ticker.Reset(renewInterval(resp.Auth.LeaseDuration))
@@ -652,20 +656,14 @@ func renewVaultToken(client *vault.Client, roleID, secretID string, leaseDuratio
 		}
 		slog.Error("failed to renew vault token", "error", err)
 
-		login, err := client.Auth.AppRoleLogin(context.Background(), schema.AppRoleLoginRequest{
-			RoleId:   roleID,
-			SecretId: secretID,
-		})
+		auth, err := appRoleLogin(context.Background(), client, roleID, secretID)
 		if err != nil {
 			slog.Error("vault AppRole re-login failed", "error", err)
 			continue
 		}
-		if err := client.SetToken(login.Auth.ClientToken); err != nil {
-			slog.Error("failed to set vault token from AppRole", "error", err)
-			continue
-		}
+		client.SetToken(auth.ClientToken)
 		slog.Info("vault re-authenticated via AppRole")
-		ticker.Reset(renewInterval(login.Auth.LeaseDuration))
+		ticker.Reset(renewInterval(auth.LeaseDuration))
 	}
 }
 

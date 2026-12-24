@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	vaultclient "github.com/hashicorp/vault-client-go"
+	openbao "github.com/openbao/openbao/api/v2"
 
 	"rootseal/internal/kms"
 )
@@ -18,9 +18,12 @@ import (
 func newTestProvider(t *testing.T, handler http.HandlerFunc) (*Provider, *httptest.Server) {
 	t.Helper()
 	srv := httptest.NewServer(handler)
-	client, err := vaultclient.New(vaultclient.WithAddress(srv.URL))
+	cfg := openbao.DefaultConfig()
+	cfg.Address = srv.URL
+	cfg.MaxRetries = 0
+	client, err := openbao.NewClient(cfg)
 	if err != nil {
-		t.Fatalf("vault.New: %v", err)
+		t.Fatalf("openbao.NewClient: %v", err)
 	}
 	p := NewProviderWithClient(client, "transit", "recovery-key")
 	return p, srv
@@ -52,6 +55,9 @@ func TestVaultProvider_Close(t *testing.T) {
 
 func TestVaultProvider_WrapKey_Success(t *testing.T) {
 	handler := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/transit/encrypt/recovery-key" {
+			t.Errorf("path: got %q", r.URL.Path)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(vaultResponse(map[string]interface{}{
 			"ciphertext":  "vault:v1:abc123",
@@ -114,6 +120,9 @@ func TestVaultProvider_UnwrapKey_Success(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString(original)
 
 	handler := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/transit/decrypt/recovery-key" {
+			t.Errorf("path: got %q", r.URL.Path)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(vaultResponse(map[string]interface{}{
 			"plaintext": encoded,

@@ -7,9 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 
-	"github.com/hashicorp/vault-client-go"
-	"github.com/hashicorp/vault-client-go/schema"
+	openbao "github.com/openbao/openbao/api/v2"
 
 	"rootseal/internal/kms"
 )
@@ -22,7 +23,7 @@ func init() {
 
 // Provider implements kms.Provider using HashiCorp Vault Transit
 type Provider struct {
-	client      *vault.Client
+	client      *openbao.Client
 	transitPath string
 	keyName     string
 }
@@ -33,23 +34,20 @@ func NewProvider(cfg *kms.Config) (kms.Provider, error) {
 		return nil, fmt.Errorf("vault configuration is required")
 	}
 
-	client, err := vault.New(
-		vault.WithAddress(cfg.Vault.Address),
-	)
+	baoCfg := openbao.DefaultConfig()
+	baoCfg.Address = cfg.Vault.Address
+	baoCfg.Timeout = 30 * time.Second
+	client, err := openbao.NewClient(baoCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create vault client: %w", err)
 	}
 
 	if cfg.Vault.Token != "" {
-		if err := client.SetToken(cfg.Vault.Token); err != nil {
-			return nil, fmt.Errorf("failed to set vault token: %w", err)
-		}
+		client.SetToken(cfg.Vault.Token)
 	}
 
 	if cfg.Vault.Namespace != "" {
-		if err := client.SetNamespace(cfg.Vault.Namespace); err != nil {
-			return nil, fmt.Errorf("failed to set vault namespace: %w", err)
-		}
+		client.SetNamespace(cfg.Vault.Namespace)
 	}
 
 	return &Provider{
@@ -60,7 +58,7 @@ func NewProvider(cfg *kms.Config) (kms.Provider, error) {
 }
 
 // NewProviderWithClient creates a provider with an existing Vault client
-func NewProviderWithClient(client *vault.Client, transitPath, keyName string) *Provider {
+func NewProviderWithClient(client *openbao.Client, transitPath, keyName string) *Provider {
 	return &Provider{
 		client:      client,
 		transitPath: transitPath,
@@ -77,13 +75,13 @@ func (p *Provider) Name() string {
 func (p *Provider) WrapKey(ctx context.Context, plaintext []byte) (*kms.WrapResult, error) {
 	encoded := base64.StdEncoding.EncodeToString(plaintext)
 
-	req := schema.TransitEncryptRequest{
-		Plaintext: encoded,
-	}
-
-	resp, err := p.client.Secrets.TransitEncrypt(ctx, p.keyName, req, vault.WithMountPath(p.transitPath))
+	path := fmt.Sprintf("%s/encrypt/%s", strings.Trim(p.transitPath, "/"), p.keyName)
+	resp, err := p.client.Logical().WriteWithContext(ctx, path, map[string]any{"plaintext": encoded})
 	if err != nil {
 		return nil, fmt.Errorf("vault transit encrypt failed: %w", err)
+	}
+	if resp == nil || resp.Data == nil {
+		return nil, fmt.Errorf("empty response from vault transit encrypt")
 	}
 
 	ciphertext, ok := resp.Data["ciphertext"].(string)
@@ -107,13 +105,13 @@ func (p *Provider) WrapKey(ctx context.Context, plaintext []byte) (*kms.WrapResu
 
 // UnwrapKey decrypts a key using Vault Transit
 func (p *Provider) UnwrapKey(ctx context.Context, wrapped *kms.WrappedKey) ([]byte, error) {
-	req := schema.TransitDecryptRequest{
-		Ciphertext: string(wrapped.Ciphertext),
-	}
-
-	resp, err := p.client.Secrets.TransitDecrypt(ctx, p.keyName, req, vault.WithMountPath(p.transitPath))
+	path := fmt.Sprintf("%s/decrypt/%s", strings.Trim(p.transitPath, "/"), p.keyName)
+	resp, err := p.client.Logical().WriteWithContext(ctx, path, map[string]any{"ciphertext": string(wrapped.Ciphertext)})
 	if err != nil {
 		return nil, fmt.Errorf("vault transit decrypt failed: %w", err)
+	}
+	if resp == nil || resp.Data == nil {
+		return nil, fmt.Errorf("empty response from vault transit decrypt")
 	}
 
 	plaintextStr, ok := resp.Data["plaintext"].(string)
