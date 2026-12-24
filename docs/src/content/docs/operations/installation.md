@@ -4,7 +4,7 @@ description: Building and installing the Rootseal RPM packages, including FIPS v
 ---
 
 Rootseal is packaged as RPMs from `packaging/rootseal.spec`. CI builds the
-packages on Rocky Linux 10; you can also build them locally.
+packages on Rocky Linux 9 and 10 (EL9 / EL10); you can also build them locally.
 
 ## Packages
 
@@ -17,7 +17,7 @@ packages on Rocky Linux 10; you can also build them locally.
 
 ## Requirements
 
-- **Go ≥ 1.27.5** (`BuildRequires: golang >= 1.27.5`). Rocky 10's packaged Go
+- **Go ≥ 1.27.5** (`BuildRequires: golang >= 1.27.5`). Rocky 9/10's packaged Go
   may be older, so CI installs Go 1.27.5 explicitly and builds with `--nodeps`.
 
 ## Build from source
