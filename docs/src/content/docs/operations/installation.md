@@ -55,7 +55,7 @@ automatically:
 
 - `Version` / `Release` come from `--define "_pkgver"` / `--define "_pkgrel"`
   (defaulting to `0.1.0` / `1`).
-- CI derives the version from the latest `v*` git tag and injects an
+- CI derives the version from the latest `rel-*` git tag and injects an
   auto-generated `%changelog` from git history via `packaging/gen-changelog.sh`.
 
 ```sh

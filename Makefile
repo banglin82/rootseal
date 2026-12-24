@@ -9,7 +9,7 @@ GOARCH  ?= amd64
 
 RPMBUILD_DIR := $(HOME)/rpmbuild
 
-.PHONY: all build build-fips vendor rpm rpm-fips srpm clean test lint
+.PHONY: all build build-fips release-snapshot vendor rpm rpm-fips srpm clean test lint
 
 all: build
 
@@ -20,19 +20,23 @@ build:
 	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
 	  go build $(GOFLAGS) -o bin/rootseal-controlplane ./cmd/controlplane
 
-# ── FIPS build (BoringCrypto, requires CGO + gcc) ─────────────────────────────
+# ── FIPS build (native Go FIPS 140-3) ─────────────────────────────────────────
 build-fips:
-	GOEXPERIMENT=boringcrypto CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) \
+	GOFIPS140=latest CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
 	  go build $(GOFLAGS) -o bin/rootseal-fips ./cmd/rootseal
-	GOEXPERIMENT=boringcrypto CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) \
+	GOFIPS140=latest CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
 	  go build $(GOFLAGS) -o bin/rootseal-controlplane-fips ./cmd/controlplane
-	@echo "FIPS binaries built. Verifying BoringCrypto via build metadata..."
-	@go version -m bin/rootseal-fips | grep -q "boringcrypto" && \
-	  echo "  rootseal-fips: BoringCrypto verified" || \
-	  (echo "  ERROR: BoringCrypto not found in rootseal-fips" && exit 1)
-	@go version -m bin/rootseal-controlplane-fips | grep -q "boringcrypto" && \
-	  echo "  rootseal-controlplane-fips: BoringCrypto verified" || \
-	  (echo "  ERROR: BoringCrypto not found in rootseal-controlplane-fips" && exit 1)
+	@echo "FIPS binaries built. Verifying FIPS 140-3 via build metadata..."
+	@go version -m bin/rootseal-fips | grep -q "GOFIPS140=latest" && \
+	  echo "  rootseal-fips: FIPS 140-3 verified" || \
+	  (echo "  ERROR: GOFIPS140 not found in rootseal-fips" && exit 1)
+	@go version -m bin/rootseal-controlplane-fips | grep -q "GOFIPS140=latest" && \
+	  echo "  rootseal-controlplane-fips: FIPS 140-3 verified" || \
+	  (echo "  ERROR: GOFIPS140 not found in rootseal-controlplane-fips" && exit 1)
+
+# ── Release snapshot (local GoReleaser build, publishes nothing) ──────────────
+release-snapshot:
+	goreleaser release --snapshot --clean
 
 # ── Vendor ────────────────────────────────────────────────────────────────────
 vendor:
@@ -90,4 +94,4 @@ lint:
 	gosec -exclude-dir pkg/api ./...
 
 clean:
-	rm -rf bin/ vendor/
+	rm -rf bin/ dist/ vendor/

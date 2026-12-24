@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 
@@ -14,12 +15,22 @@ import (
 	_ "rootseal/internal/kms/vault"
 )
 
+// Set at build time with -ldflags "-X main.version=...".
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
 func main() {
 	// Admin subcommands operate out-of-band against the database (mint
 	// single-use enrollment tokens, revoke a host). They are intentionally
 	// separate from the network-facing server surface.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "version", "--version", "-v":
+			fmt.Printf("rootseal-controlplane %s (commit %s, built %s)\n", version, commit, date)
+			return
 		case "mint-enrollment-token":
 			runMintEnrollmentToken(os.Args[2:])
 			return
